@@ -3442,7 +3442,7 @@ body.portal-coach #coach-cursor-glow {
   color: #ffffff;
 }
 
-/* ── 13. Movable Coach Pills & Corner-Radius Grip Indicator ── */
+/* ── 13. Movable Coach Pills & Top-Center Micro-Pill Grip Indicator ── */
 #view-coach [data-movable-pill="true"],
 .coach-movable-pill {
   position: relative;
@@ -3489,24 +3489,31 @@ body.portal-coach #coach-cursor-glow {
 
 #view-coach .pill-move-hint {
   position: absolute;
-  top: 6px;
-  right: 6px;
-  width: 12px;
-  height: 12px;
-  border-top: 1.5px solid rgba(236, 236, 236, 0.22);
-  border-right: 1.5px solid rgba(236, 236, 236, 0.22);
+  top: 5px;
+  left: 50%;
+  right: auto;
+  transform: translateX(-50%);
+  width: 16px;
+  height: 2px;
+  border-radius: 999px;
+  background: rgba(236, 236, 236, 0.24);
+  border: none;
   pointer-events: none;
-  z-index: 2;
-  opacity: 0.72;
-  transition: opacity 0.16s ease, border-color 0.16s ease;
+  user-select: none;
+  -webkit-user-select: none;
+  z-index: 3;
+  opacity: 1;
+  transition: background-color 0.16s ease, opacity 0.16s ease;
 }
 
 #view-coach [data-movable-pill="true"]:hover > .pill-move-hint,
 #view-coach [data-movable-pill="true"]:focus-visible > .pill-move-hint,
+#view-coach [data-movable-pill="true"].is-dragging > .pill-move-hint,
 .coach-movable-pill:hover > .pill-move-hint,
-.coach-movable-pill:focus-visible > .pill-move-hint {
-  opacity: 0.96;
-  border-color: rgba(236, 236, 236, 0.45);
+.coach-movable-pill:focus-visible > .pill-move-hint,
+.coach-movable-pill.dragging > .pill-move-hint,
+.coach-movable-pill.coach-pill-dragging > .pill-move-hint {
+  background: rgba(236, 236, 236, 0.56);
 }
 
 body.portal-coach .rest-ticker-label {
@@ -4236,4 +4243,758 @@ body.portal-coach #coach-preparation-panel[hidden] {
 #btn-coach-bump-week-load:hover {
   background: #383838;
   border-color: rgba(255, 255, 255, 0.18);
+}
+
+/* ── Simplified Full-Screen Coach Live Cockpit & Subview Geometry ── */
+body.portal-coach:has(#view-coach[data-coach-subview="live"]) .app-container {
+  padding-top: 10px;
+  padding-bottom: 10px;
+  gap: 8px !important;
+}
+
+body.portal-coach #view-coach[data-coach-subview="live"] .coach-main {
+  min-height: 0;
+  flex: 1 1 auto;
+  max-width: none;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+body.portal-coach #view-coach[data-coach-subview="live"] .coach-squad-ribbon,
+body.portal-coach #view-coach[data-coach-subview="live"] #coach-subnav-bar,
+body.portal-coach #view-coach[data-coach-subview="live"] #coach-feedback-console,
+body.portal-coach #view-coach[data-coach-subview="live"] #coach-sets-history-card,
+body.portal-coach #view-coach[data-coach-subview="live"] .coach-monitor-header,
+body.portal-coach #view-coach[data-coach-subview="live"] .coach-metrics-grid,
+body.portal-coach #view-coach[data-coach-subview="live"] .coach-rep-stream-container {
+  display: none !important;
+}
+
+body.portal-coach #view-coach[data-coach-subview="roster"] .coach-squad-ribbon,
+body.portal-coach #view-coach[data-coach-subview="roster"] #coach-subnav-bar,
+body.portal-coach #view-coach[data-coach-subview="sync"] .coach-squad-ribbon,
+body.portal-coach #view-coach[data-coach-subview="sync"] #coach-subnav-bar {
+  display: flex;
+}
+
+@media (min-width: 960px) {
+  body.portal-coach #view-coach[data-coach-subview="live"] #coach-live-panel {
+    display: grid !important;
+    grid-template-columns: minmax(0, 1fr) var(--coach-squad-bar-w, clamp(210px, 19vw, 256px)) !important;
+    gap: 12px;
+    align-items: stretch;
+    flex: 1 1 auto;
+    min-height: 0;
+  }
+
+  body.portal-coach #view-coach[data-coach-subview="live"] #coach-live-panel:has(> #coach-squad-overview ~ #coach-active-set-card) {
+    grid-template-columns: var(--coach-squad-bar-w, clamp(210px, 19vw, 256px)) minmax(0, 1fr) !important;
+  }
+}
+
+body.portal-coach #view-coach[data-coach-subview="live"] #coach-active-set-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px;
+  flex: 1 1 auto;
+  min-height: 0;
+  border-radius: 14px;
+  background: var(--coach-bg-surface-1);
+  border: 1px solid var(--coach-border-subtle);
+}
+
+/* Single-Row 5-Column Top Telemetry Strip */
+body.portal-coach #view-coach[data-coach-subview="live"] #coach-live-top-strip {
+  display: grid;
+  grid-template-columns: minmax(0, 1.15fr) minmax(0, 0.85fr) minmax(0, 0.78fr) minmax(0, 0.92fr) minmax(0, 1.45fr);
+  gap: 8px;
+  min-height: var(--coach-top-pill-h, 68px);
+  width: 100%;
+  min-width: 0;
+  flex-shrink: 0;
+  align-items: stretch;
+}
+
+@media (max-width: 679px) {
+  body.portal-coach #view-coach[data-coach-subview="live"] #coach-live-top-strip {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    min-height: auto;
+  }
+
+  body.portal-coach #view-coach[data-coach-subview="live"] #coach-live-top-strip #coach-rpe-pill-card {
+    grid-column: 1 / -1;
+  }
+}
+
+body.portal-coach #view-coach .coach-top-pill {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 3px;
+  min-width: 0;
+  min-height: var(--coach-top-pill-h, 68px);
+  padding: 8px 11px;
+  background: var(--coach-bg-surface-2);
+  border: 1px solid var(--coach-border-subtle);
+  border-radius: 14px;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06), 0 4px 10px rgba(0, 0, 0, 0.36);
+  font-family: 'Helvetica Neue', Helvetica, Arial, sans-serif;
+  overflow: hidden;
+  box-sizing: border-box;
+}
+
+body.portal-coach #view-coach .coach-top-pill-label {
+  font-family: 'Helvetica Neue', Helvetica, Arial, sans-serif;
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  color: var(--coach-text-muted);
+  line-height: 1.1;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+body.portal-coach #view-coach .coach-top-pill-val {
+  font-family: 'Helvetica Neue', Helvetica, Arial, sans-serif;
+  font-size: clamp(13px, 1.35vw, 16px);
+  font-weight: 800;
+  color: var(--coach-text-primary);
+  line-height: 1.15;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+body.portal-coach #view-coach .coach-top-pill-val .weight-unit {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--coach-text-secondary);
+}
+
+/* Vel Loss Circular Arc inside Top Strip */
+body.portal-coach #view-coach .coach-top-vl-pill {
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px;
+}
+
+body.portal-coach #view-coach #coach-live-top-strip .fatigue-arc-wrap {
+  position: relative;
+  width: 42px !important;
+  height: 42px !important;
+  margin: 0 !important;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+body.portal-coach #view-coach #coach-live-top-strip .fatigue-arc-svg {
+  position: absolute;
+  inset: 0;
+  width: 42px !important;
+  height: 42px !important;
+  transform: rotate(-90deg);
+}
+
+body.portal-coach #view-coach #coach-live-top-strip .fatigue-arc-readout {
+  position: relative;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+body.portal-coach #view-coach #coach-live-top-strip #coach-top-vl-val {
+  font-size: 10px;
+  font-weight: 800;
+  line-height: 1;
+}
+
+/* Live RPE Hero Pill (overrides global style.css !important rules cleanly) */
+body.portal-coach #view-coach #coach-live-top-strip #coach-rpe-pill-card {
+  padding: 6px 11px !important;
+  justify-content: center;
+}
+
+@media (min-width: 680px) {
+  body.portal-coach #view-coach[data-coach-subview="live"] #coach-live-top-strip .coach-top-pill {
+    height: var(--coach-top-pill-h, 68px);
+    min-height: var(--coach-top-pill-h, 68px);
+    max-height: var(--coach-top-pill-h, 68px);
+  }
+}
+
+body.portal-coach #view-coach #coach-live-top-strip #coach-rpe-pill-card .integrated-rpe-tracker {
+  display: flex !important;
+  flex-direction: column !important;
+  justify-content: center !important;
+  gap: 2px !important;
+  width: 100% !important;
+  background: transparent !important;
+  border: none !important;
+  border-radius: 0 !important;
+  box-shadow: none !important;
+  padding: 0 !important;
+  margin: 0 !important;
+}
+
+body.portal-coach #view-coach #coach-live-top-strip #coach-rpe-pill-card .rpe-tracker-row {
+  display: flex !important;
+  align-items: baseline !important;
+  justify-content: space-between !important;
+  gap: 6px !important;
+  width: 100% !important;
+}
+
+body.portal-coach #view-coach #coach-live-top-strip #coach-rpe-pill-card .rpe-tracker-label {
+  font-size: 9.5px !important;
+  font-weight: 700 !important;
+  letter-spacing: 0.04em !important;
+  color: var(--coach-text-muted) !important;
+  white-space: nowrap !important;
+  overflow: visible !important;
+  text-overflow: clip !important;
+  flex-shrink: 0 !important;
+}
+
+body.portal-coach #view-coach #coach-live-top-strip #coach-rpe-pill-card .rpe-score-group {
+  display: inline-flex !important;
+  align-items: baseline !important;
+  gap: 2px !important;
+  flex-shrink: 0 !important;
+}
+
+body.portal-coach #view-coach #coach-live-top-strip #coach-live-rpe.rpe-hero-number,
+body.portal-coach #view-coach #coach-live-top-strip #coach-rpe-pill-card #coach-live-rpe {
+  font-family: 'Helvetica Neue', Helvetica, Arial, sans-serif !important;
+  font-size: clamp(20px, 1.8vw, 25px) !important;
+  font-weight: 900 !important;
+  line-height: 0.95 !important;
+  letter-spacing: -0.03em !important;
+  color: var(--coach-text-primary) !important;
+}
+
+body.portal-coach #view-coach #coach-live-top-strip #coach-rpe-pill-card .rpe-hero-denom {
+  font-size: 10px !important;
+  font-weight: 700 !important;
+  line-height: 1 !important;
+  color: var(--coach-text-muted) !important;
+  opacity: 0.75 !important;
+}
+
+body.portal-coach #view-coach #coach-live-top-strip #coach-rpe-pill-card .rpe-badge-group {
+  display: flex !important;
+  align-items: center !important;
+  justify-content: flex-start !important;
+  gap: 6px !important;
+  min-width: 0 !important;
+}
+
+body.portal-coach #view-coach #coach-live-top-strip #coach-live-rir-pill.rpe-rir-pill,
+body.portal-coach #view-coach #coach-live-top-strip #coach-rpe-pill-card #coach-live-rir-pill {
+  font-family: 'Helvetica Neue', Helvetica, Arial, sans-serif !important;
+  font-size: 8.5px !important;
+  font-weight: 800 !important;
+  line-height: 1.2 !important;
+  padding: 1.5px 6px !important;
+  border-radius: 14px !important;
+  border: 1px solid rgba(255, 255, 255, 0.14) !important;
+  background: rgba(255, 255, 255, 0.05) !important;
+  color: var(--coach-text-secondary) !important;
+  white-space: nowrap !important;
+}
+
+body.portal-coach #view-coach #coach-rpe-pill-card.tier-warmup #coach-live-rpe { color: #00ff66 !important; }
+body.portal-coach #view-coach #coach-rpe-pill-card.tier-optimal #coach-live-rpe,
+body.portal-coach #view-coach #coach-rpe-pill-card.tier-target #coach-live-rpe { color: #00e5ff !important; }
+body.portal-coach #view-coach #coach-rpe-pill-card.tier-heavy #coach-live-rpe { color: #f59e0b !important; }
+body.portal-coach #view-coach #coach-rpe-pill-card.tier-limit #coach-live-rpe,
+body.portal-coach #view-coach #coach-rpe-pill-card.tier-max #coach-live-rpe { color: #ff3b30 !important; }
+
+body.portal-coach #view-coach #coach-rpe-pill-card.tier-warmup #coach-live-rir-pill { color: #66ffa3 !important; border-color: rgba(0, 255, 102, 0.35) !important; background: rgba(0, 255, 102, 0.08) !important; }
+body.portal-coach #view-coach #coach-rpe-pill-card.tier-optimal #coach-live-rir-pill,
+body.portal-coach #view-coach #coach-rpe-pill-card.tier-target #coach-live-rir-pill { color: #70f0ff !important; border-color: rgba(0, 229, 255, 0.35) !important; background: rgba(0, 229, 255, 0.08) !important; }
+body.portal-coach #view-coach #coach-rpe-pill-card.tier-heavy #coach-live-rir-pill { color: #ffe082 !important; border-color: rgba(245, 158, 11, 0.35) !important; background: rgba(245, 158, 11, 0.08) !important; }
+body.portal-coach #view-coach #coach-rpe-pill-card.tier-limit #coach-live-rir-pill,
+body.portal-coach #view-coach #coach-rpe-pill-card.tier-max #coach-live-rir-pill { color: #ff857d !important; border-color: rgba(255, 59, 48, 0.35) !important; background: rgba(255, 59, 48, 0.1) !important; }
+
+/* Core Stage Split: 28% Left Bar Path / 72% Right Velocity Change Graph */
+body.portal-coach #view-coach[data-coach-subview="live"] #coach-focal-telemetry-split {
+  display: grid !important;
+  grid-template-columns: minmax(170px, 28%) minmax(0, 72%) !important;
+  gap: 10px;
+  flex: 1 1 auto;
+  min-height: var(--coach-live-stage-h, 460px);
+  height: var(--coach-live-stage-h, 460px);
+  margin-bottom: 0;
+  align-items: stretch;
+}
+
+body.portal-coach #view-coach[data-coach-subview="live"] #coach-focal-telemetry-split:has(> #coach-velgraph-card ~ #coach-barpath-card) {
+  grid-template-columns: minmax(0, 72%) minmax(170px, 28%) !important;
+}
+
+@media (max-width: 679px) {
+  body.portal-coach #view-coach[data-coach-subview="live"] #coach-focal-telemetry-split,
+  body.portal-coach #view-coach[data-coach-subview="live"] #coach-focal-telemetry-split:has(> #coach-velgraph-card ~ #coach-barpath-card) {
+    grid-template-columns: 1fr !important;
+    height: auto;
+    min-height: 0;
+  }
+
+  body.portal-coach #view-coach[data-coach-subview="live"] #coach-barpath-card {
+    min-height: 320px;
+  }
+
+  body.portal-coach #view-coach[data-coach-subview="live"] #coach-velgraph-card {
+    min-height: 280px;
+  }
+}
+
+body.portal-coach #view-coach[data-coach-subview="live"] #coach-barpath-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  height: 100%;
+  min-height: 0;
+  padding: 12px;
+  background: var(--coach-bg-surface-2);
+  border: 1px solid var(--coach-border-subtle);
+  border-radius: 14px;
+  box-sizing: border-box;
+}
+
+body.portal-coach #view-coach[data-coach-subview="live"] #coach-barpath-card .coach-barpath-stage {
+  position: relative;
+  flex: 1 1 auto;
+  height: auto;
+  min-height: 0;
+  width: 100%;
+  border-radius: 14px;
+}
+
+body.portal-coach #view-coach[data-coach-subview="live"] #coach-barpath-card canvas.coach-barpath-canvas {
+  width: 100%;
+  height: 100%;
+  max-width: none;
+  display: block;
+}
+
+body.portal-coach #view-coach[data-coach-subview="live"] #coach-barpath-card .coach-barpath-mode-overlay {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  z-index: 4;
+}
+
+body.portal-coach #view-coach[data-coach-subview="live"] #coach-barpath-card .coach-barpath-controls {
+  height: auto;
+  flex-shrink: 0;
+  margin-top: 0;
+  gap: 6px;
+  min-width: 0;
+}
+
+body.portal-coach #view-coach[data-coach-subview="live"] #coach-barpath-card .coach-barpath-ctrl-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  min-width: 0;
+  width: 100%;
+}
+
+body.portal-coach #view-coach[data-coach-subview="live"] #coach-barpath-card .coach-barpath-ctrl-row .coach-ctrl-btn {
+  padding: 4px 7px;
+  font-size: 10px;
+  flex-shrink: 0;
+}
+
+body.portal-coach #view-coach[data-coach-subview="live"] #coach-barpath-card .coach-barpath-rep-pills {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 3px;
+  min-width: 0;
+  flex: 1 1 auto;
+  overflow: visible;
+}
+
+body.portal-coach #view-coach[data-coach-subview="live"] #coach-barpath-card .coach-barpath-rep-pill {
+  padding: 2px 6px;
+  font-size: 9.5px;
+  line-height: 1.2;
+  flex-shrink: 0;
+}
+
+body.portal-coach #view-coach[data-coach-subview="live"] #coach-barpath-card .coach-barpath-meta-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-width: 0;
+}
+
+body.portal-coach #view-coach[data-coach-subview="live"] #coach-barpath-card #coach-dev-summary {
+  font-family: 'Helvetica Neue', Helvetica, Arial, sans-serif;
+  font-size: 10px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+body.portal-coach #view-coach[data-coach-subview="live"] #coach-velgraph-card {
+  background: var(--coach-bg-surface-2);
+  border: 1px solid var(--coach-border-subtle);
+  border-radius: 14px;
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  height: 100%;
+  min-height: 0;
+  box-sizing: border-box;
+}
+
+body.portal-coach #view-coach .coach-velgraph-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 10px;
+  flex-shrink: 0;
+  min-width: 0;
+}
+
+body.portal-coach #view-coach .coach-velgraph-legend {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  font-family: 'Helvetica Neue', Helvetica, Arial, sans-serif;
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--coach-text-secondary);
+}
+
+body.portal-coach #view-coach .coach-velgraph-legend .vel-legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+body.portal-coach #view-coach .coach-velgraph-legend .vel-legend-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  display: inline-block;
+}
+
+body.portal-coach #view-coach .coach-velgraph-legend .vel-legend-dot.peak-dot {
+  background: #00e5ff;
+}
+
+body.portal-coach #view-coach .coach-velgraph-legend .vel-legend-dot.mean-dot {
+  background: var(--current-accent, #00ff66);
+}
+
+body.portal-coach #view-coach .coach-velgraph-readouts {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+body.portal-coach #view-coach .coach-velgraph-readouts .vel-readout-pill {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 4px;
+  padding: 3px 8px;
+  border-radius: 14px;
+  background: var(--coach-bg-surface-1);
+  border: 1px solid var(--coach-border-subtle);
+  white-space: nowrap;
+}
+
+body.portal-coach #view-coach .coach-velgraph-readouts .vel-readout-tag {
+  font-family: 'Helvetica Neue', Helvetica, Arial, sans-serif;
+  font-size: 9px;
+  font-weight: 700;
+  color: var(--coach-text-muted);
+}
+
+body.portal-coach #view-coach .coach-velgraph-readouts .metric-number {
+  font-family: 'Helvetica Neue', Helvetica, Arial, sans-serif;
+  font-size: 13px;
+  font-weight: 800;
+  line-height: 1;
+  color: var(--coach-text-primary);
+}
+
+body.portal-coach #view-coach .coach-velgraph-readouts #coach-graph-peak-val {
+  color: #00e5ff;
+}
+
+body.portal-coach #view-coach .coach-velgraph-readouts .metric-unit {
+  font-family: 'Helvetica Neue', Helvetica, Arial, sans-serif;
+  font-size: 9px;
+  font-weight: 700;
+  color: var(--coach-text-muted);
+}
+
+body.portal-coach #view-coach[data-coach-subview="live"] #coach-velocity-change-canvas {
+  flex: 1 1 auto;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  display: block;
+  border-radius: 14px;
+  cursor: pointer;
+}
+
+/* Right-Side Squad Switcher Vertical Rail */
+body.portal-coach #view-coach .coach-overview-header-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+}
+
+body.portal-coach #view-coach .coach-squad-link-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 4px 10px;
+  min-height: 28px;
+  border-radius: 14px;
+  background: var(--coach-bg-surface-2);
+  border: 1px solid var(--coach-border-subtle);
+  color: var(--coach-text-primary);
+  font-family: 'Helvetica Neue', Helvetica, Arial, sans-serif;
+  font-size: 11px;
+  font-weight: 700;
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+  transition: background-color 0.15s ease, border-color 0.15s ease;
+}
+
+body.portal-coach #view-coach .coach-squad-link-btn:hover {
+  background: var(--coach-bg-surface-hover);
+  border-color: rgba(255, 255, 255, 0.2);
+}
+
+body.portal-coach #view-coach[data-coach-subview="live"] #coach-squad-overview {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  height: var(--coach-live-arena-h, auto);
+  max-height: calc(100dvh - 36px);
+  border-radius: 14px;
+  overflow: hidden;
+}
+
+body.portal-coach #view-coach[data-coach-subview="live"] #coach-squad-overview .coach-overview-top-row {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--coach-border-subtle);
+  flex-shrink: 0;
+}
+
+body.portal-coach #view-coach[data-coach-subview="live"] #coach-squad-overview .coach-overview-title-group {
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  min-width: 0;
+}
+
+body.portal-coach #view-coach[data-coach-subview="live"] #coach-squad-overview #coach-kpi-summary-pill {
+  font-family: 'Helvetica Neue', Helvetica, Arial, sans-serif;
+  font-size: 10px;
+  color: var(--coach-text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 100%;
+}
+
+body.portal-coach #view-coach[data-coach-subview="live"] #coach-squad-overview #coach-roster-filters {
+  display: flex;
+  flex-wrap: nowrap;
+  gap: 4px;
+  width: 100%;
+}
+
+body.portal-coach #view-coach[data-coach-subview="live"] #coach-squad-overview #coach-roster-filters .coach-filter-pill {
+  flex: 1 1 0;
+  justify-content: center;
+  padding: 4px 6px;
+}
+
+body.portal-coach #view-coach[data-coach-subview="live"] #coach-squad-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  overflow-y: auto;
+  flex: 1 1 auto;
+  min-height: 0;
+  padding-right: 2px;
+}
+
+body.portal-coach #view-coach[data-coach-subview="live"] #coach-squad-grid .coach-squad-athlete-card {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  justify-content: center;
+  gap: 4px;
+  padding: 8px 10px;
+  min-height: 44px;
+  border-radius: 14px;
+  background: var(--coach-bg-surface-2);
+  border: 1px solid var(--coach-border-subtle);
+  box-sizing: border-box;
+  flex-shrink: 0;
+}
+
+body.portal-coach #view-coach[data-coach-subview="live"] #coach-squad-grid .coach-squad-athlete-card.selected {
+  border-color: var(--coach-accent-teal);
+  box-shadow: 0 0 0 1px rgba(16, 163, 127, 0.35);
+}
+
+body.portal-coach #view-coach[data-coach-subview="live"] #coach-squad-grid .coach-squad-card-actions,
+body.portal-coach #view-coach[data-coach-subview="live"] #coach-squad-grid .coach-squad-card-metrics,
+body.portal-coach #view-coach[data-coach-subview="live"] #coach-squad-grid .coach-squad-status-pill {
+  display: none;
+}
+
+body.portal-coach #view-coach .coach-squad-pill-row {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+}
+
+body.portal-coach #view-coach .coach-squad-pill-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+body.portal-coach #view-coach .coach-squad-pill-identity {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  gap: 1px;
+}
+
+body.portal-coach #view-coach .coach-squad-card-name,
+body.portal-coach #view-coach .coach-squad-pill-name {
+  font-family: 'Helvetica Neue', Helvetica, Arial, sans-serif;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--coach-text-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+body.portal-coach #view-coach .coach-squad-card-rack,
+body.portal-coach #view-coach .coach-squad-pill-rack {
+  font-family: 'Helvetica Neue', Helvetica, Arial, sans-serif;
+  font-size: 10px;
+  color: var(--coach-text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+body.portal-coach #view-coach .coach-squad-pill-right {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 1px;
+  flex-shrink: 0;
+  text-align: right;
+  font-family: 'Helvetica Neue', Helvetica, Arial, sans-serif;
+  font-variant-numeric: tabular-nums;
+}
+
+body.portal-coach #view-coach .coach-squad-lift-code,
+body.portal-coach #view-coach .coach-squad-pill-lift {
+  font-size: 10.5px;
+  font-weight: 700;
+  color: var(--coach-text-secondary);
+  white-space: nowrap;
+}
+
+body.portal-coach #view-coach .coach-squad-rpe,
+body.portal-coach #view-coach .coach-squad-pill-rpe {
+  font-size: 11px;
+  font-weight: 800;
+  color: var(--coach-accent-teal);
+  white-space: nowrap;
+}
+
+/* Prescriptions Subview: Side-by-Side Console & Sets History */
+body.portal-coach #view-coach[data-coach-subview="prescriptions"] #coach-squad-overview,
+body.portal-coach #view-coach[data-coach-subview="prescriptions"] #coach-active-set-card {
+  display: none !important;
+}
+
+body.portal-coach #view-coach[data-coach-subview="prescriptions"] #coach-live-panel {
+  display: grid !important;
+  grid-template-columns: 1fr;
+  gap: 12px;
+  align-items: start;
+}
+
+@media (min-width: 960px) {
+  body.portal-coach #view-coach[data-coach-subview="prescriptions"] #coach-live-panel {
+    grid-template-columns: minmax(320px, 380px) minmax(0, 1fr) !important;
+  }
+
+  body.portal-coach #view-coach[data-coach-subview="prescriptions"] #coach-sets-history-card {
+    grid-column: auto !important;
+  }
+}
+
+/* Roster Subview: Full-Width Squad Ribbon + Expanded Grid */
+body.portal-coach #view-coach[data-coach-subview="roster"] #coach-active-set-card,
+body.portal-coach #view-coach[data-coach-subview="roster"] #coach-feedback-console,
+body.portal-coach #view-coach[data-coach-subview="roster"] #coach-sets-history-card {
+  display: none !important;
+}
+
+body.portal-coach #view-coach[data-coach-subview="roster"] #coach-live-panel {
+  display: flex !important;
+  flex-direction: column;
+  gap: 12px;
+}
+
+body.portal-coach #view-coach[data-coach-subview="roster"] #coach-squad-overview {
+  width: 100%;
+  height: auto;
+  max-height: none;
+}
+
+body.portal-coach #view-coach[data-coach-subview="roster"] #coach-squad-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  gap: 12px;
 }

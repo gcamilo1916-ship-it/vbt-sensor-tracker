@@ -63,6 +63,8 @@
   const PILL_ORDER_KEY = 'eros_coach_pill_order_v1';
   const COACH_BIG_PILL_DEFAULT_GROUP = {
     'coach-live-panel': 'coach-live-big-pills',
+    'coach-live-top-strip': 'coach-live-top-pills',
+    'coach-focal-telemetry-split': 'coach-live-stage-split',
     'coach-athlete-history-panel': 'coach-history-big-pills',
     'coach-preparation-panel': 'coach-prep-big-pills'
   };
@@ -71,6 +73,9 @@
     'coach-active-set-card': 'active-set-card',
     'coach-feedback-console': 'feedback-console',
     'coach-sets-history-card': 'sets-history-card',
+    'coach-rpe-pill-card': 'coach-top-rpe',
+    'coach-barpath-card': 'coach-stage-barpath',
+    'coach-velgraph-card': 'coach-stage-velgraph',
     'coach-history-bento-quad': 'history-bento-quad',
     'coach-monthly-calendar-card': 'monthly-calendar-card',
     'coach-previous-workouts-card': 'previous-workouts-card',
@@ -399,6 +404,13 @@
   let coachActiveReps = [];
   let coachSelectedRepIdx = -1;
   let coachActiveTargetRpe = 8.0;
+  let coachVelGraphHits = [];
+  let coachHoveredRepIdx = -1;
+  let coachSetJustStarted = false;
+  let coachCanvasResizeObserver = null;
+  let coachViewportRaf = null;
+  let coachCanvasSettleTimer = null;
+  let lastViewportVars = { squadW: '', topH: '', stageH: '', arenaH: '' };
 
   function revealCoachOption() {
     coachUnlocked = true;
@@ -433,6 +445,9 @@
     banner._dismissTimeout = setTimeout(() => {
       dismissCoachOrientationBanner();
     }, autoDismissMs);
+    if (banner._dismissTimeout && typeof banner._dismissTimeout.unref === 'function') {
+      banner._dismissTimeout.unref();
+    }
   }
 
   function dismissCoachOrientationBanner() {
@@ -440,11 +455,15 @@
     const banner = document.getElementById('coach-orientation-banner');
     if (!banner) return;
     banner.classList.add('dismissed');
-    setTimeout(() => {
+    const t = setTimeout(() => {
       if (banner && banner.classList.contains('dismissed')) {
         banner.style.display = 'none';
+        if (isCoachMode && activeCoachPanel === 'live') {
+          refreshCoachLiveCanvases(true);
+        }
       }
     }, 350);
+    if (t && typeof t.unref === 'function') t.unref();
   }
 
   function queryElements() {
@@ -487,6 +506,20 @@
       kpiSummaryPill: document.getElementById('coach-kpi-summary-pill'),
       rosterFilters: document.getElementById('coach-roster-filters'),
       squadGrid: document.getElementById('coach-squad-grid'),
+      btnSquadLink: document.getElementById('btn-coach-squad-link'),
+
+      // Coach Live Top Telemetry Strip & Velocity Change Graph
+      liveTopStrip: document.getElementById('coach-live-top-strip'),
+      topMovementVal: document.getElementById('coach-top-movement-val'),
+      topWeightVal: document.getElementById('coach-top-weight-val'),
+      topTargetRpe: document.getElementById('coach-top-target-rpe'),
+      topVlArcFill: document.getElementById('coach-top-vl-arc-fill'),
+      topVlVal: document.getElementById('coach-top-vl-val'),
+      focalTelemetrySplit: document.getElementById('coach-focal-telemetry-split'),
+      velgraphCard: document.getElementById('coach-velgraph-card'),
+      velgraphCanvas: document.getElementById('coach-velocity-change-canvas'),
+      graphPeakVal: document.getElementById('coach-graph-peak-val'),
+      graphMeanVal: document.getElementById('coach-graph-mean-val'),
 
       // Active Set Live Monitor
       activeLiftBadge: document.getElementById('coach-active-lift-badge'),
@@ -969,6 +1002,7 @@
     initCoachCursorGlow();
     initRadialActionMenu();
     initMovableCoachPills();
+    initCoachLiveResizeObserver();
 
     if (typeof window !== 'undefined' && typeof window.addEventListener === 'function' && !window._coachViewportSafetyBound) {
       window.addEventListener('resize', () => {
@@ -984,6 +1018,11 @@
           if (isRadialOpen) positionRadialItems();
         }
         syncLivePanelGridColumns(elements.panelLive);
+        syncStageSplitGridColumns(elements.focalTelemetrySplit);
+        fitCoachLiveViewport();
+        if (isCoachMode && activeCoachPanel === 'live') {
+          refreshCoachLiveCanvases(true);
+        }
       }, { passive: true });
       window._coachViewportSafetyBound = true;
     }
@@ -1127,6 +1166,7 @@
       elements.athleteSelect.value = sel.id;
     }
     renderFullCoachDashboard();
+    refreshCoachLiveCanvases();
     showFeedbackMessage(`Switched active supervision to ${sel.name} (${sel.rack})`);
   }
 
@@ -1207,14 +1247,19 @@
       runCoachIntroOverlay();
       startCoachCursorGlowLoop();
       startRestTicker();
+      lastViewportVars = { squadW: '', topH: '', stageH: '', arenaH: '' };
       if (activeCoachPanel === 'history' || activeCoachPanel === 'preparation') {
         switchCoachPanel(activeCoachPanel, true);
       } else {
+        fitCoachLiveViewport();
         renderFullCoachDashboard();
       }
       initMovableCoachPills();
+      initCoachLiveResizeObserver();
       if (activeCoachPanel === 'live') {
         syncLivePanelGridColumns(elements.panelLive);
+        fitCoachLiveViewport();
+        refreshCoachLiveCanvases();
       }
       updateCoachSidebarTicker();
       renderRadialMenuItems();
@@ -1285,17 +1330,30 @@
     setPrepPanelHidden(activeCoachPanel !== 'preparation');
 
     if (activeCoachPanel === 'history') {
+      if (elements.viewCoach && typeof elements.viewCoach.setAttribute === 'function') {
+        elements.viewCoach.setAttribute('data-coach-subview', 'history');
+      }
       updateCoachNavActiveState('history');
       renderAthleteHistoryPanel();
     } else if (activeCoachPanel === 'preparation') {
+      if (elements.viewCoach && typeof elements.viewCoach.setAttribute === 'function') {
+        elements.viewCoach.setAttribute('data-coach-subview', 'preparation');
+      }
       updateCoachNavActiveState('preparation');
       renderPreparationPanel();
     } else {
+      if (elements.viewCoach && typeof elements.viewCoach.setAttribute === 'function') {
+        const curSub = elements.viewCoach.getAttribute('data-coach-subview');
+        if (!curSub || curSub === 'history' || curSub === 'preparation') {
+          elements.viewCoach.setAttribute('data-coach-subview', 'live');
+        }
+      }
       updateCoachNavActiveState('live');
       renderSquadOverview();
       renderActiveSetFromState();
       renderSetsHistoryTable();
       syncLivePanelGridColumns(elements.panelLive);
+      refreshCoachLiveCanvases();
     }
   }
 
@@ -1626,6 +1684,12 @@
       });
       elements.btnBondOpen._coachBound = true;
     }
+    if (elements.btnSquadLink && !elements.btnSquadLink._coachBound) {
+      elements.btnSquadLink.addEventListener('click', () => {
+        openBondModal();
+      });
+      elements.btnSquadLink._coachBound = true;
+    }
     if (elements.btnBondClose && !elements.btnBondClose._coachBound) {
       elements.btnBondClose.addEventListener('click', closeBondModal);
       elements.btnBondClose._coachBound = true;
@@ -1721,10 +1785,12 @@
 
     elements.squadGrid.innerHTML = filtered.map(ath => {
       const isSelected = currentAthlete && ath.id === currentAthlete.id;
-      const zone = classifyBryanMannZone(ath.currentMcv, ath.currentLift);
       const liftBadgeClass = /squat/i.test(ath.currentLift)
         ? 'lift-squat'
         : (/bench/i.test(ath.currentLift) ? 'lift-bench' : 'lift-deadlift');
+      const shortLift = /squat/i.test(ath.currentLift)
+        ? 'SQ'
+        : (/bench/i.test(ath.currentLift) ? 'BP' : (/deadlift/i.test(ath.currentLift) ? 'DL' : formatCanonicalLiftLabel(ath.currentLift)));
       const restSecs = ath.restSeconds || 0;
       const restMinsStr = String(Math.floor(restSecs / 60)).padStart(2, '0');
       const restSecsStr = String(restSecs % 60).padStart(2, '0');
@@ -1734,39 +1800,28 @@
       const statusClass = ath.status === 'lifting'
         ? ''
         : (ath.status === 'resting' ? 'status-resting' : 'status-idle');
-      const vl = Math.min(100, Math.max(0, Number(ath.currentVlPct) || 0));
-      const vlBarClass = vl >= 20 ? 'cutoff' : (vl >= 15 ? 'warning' : '');
+      const statusDotClass = ath.status === 'lifting'
+        ? 'is-lifting'
+        : (ath.status === 'resting' ? 'is-resting' : 'is-idle');
+      const athRpe = (typeof ath.currentRpe === 'number' && isFinite(ath.currentRpe)) ? ath.currentRpe : 8.0;
 
       return `
-        <div class="coach-squad-athlete-card ${isSelected ? 'selected' : ''}" data-squad-athlete-id="${escapeHtml(ath.id)}" data-prep-tooltip-key="coach_squad_card" role="button" tabindex="0" aria-label="Supervise ${escapeHtml(ath.name)} on ${escapeHtml(ath.rack)}">
-          <div class="coach-squad-card-hdr">
-            <div>
-              <div class="coach-squad-card-name">${escapeHtml(ath.name)}</div>
-              <div class="coach-squad-card-rack">${escapeHtml(ath.rack)} • ${escapeHtml(ath.weightClass || '-93 kg')}</div>
+        <div class="coach-squad-athlete-card ${isSelected ? 'selected' : ''}" data-squad-athlete-id="${escapeHtml(ath.id)}" data-status="${escapeHtml(ath.status || 'idle')}" data-prep-tooltip-key="coach_squad_card" role="button" tabindex="0" aria-label="Supervise ${escapeHtml(ath.name)} on ${escapeHtml(ath.rack)}">
+          <div class="coach-squad-pill-row">
+            <div class="coach-squad-pill-left">
+              <span class="coach-status-dot ${statusDotClass}" aria-hidden="true"></span>
+              <div class="coach-squad-pill-identity">
+                <span class="coach-squad-card-name coach-squad-pill-name">${escapeHtml(ath.name)}</span>
+                <span class="coach-squad-card-rack coach-squad-pill-rack">${escapeHtml(ath.rack)}</span>
+              </div>
             </div>
-            <span class="coach-squad-status-pill ${statusClass}">${statusLabel}</span>
-          </div>
-          <div class="coach-squad-card-hdr">
-            <span class="coach-lift-badge ${liftBadgeClass}">${escapeHtml(formatDisplayLiftName(ath.currentLift))}</span>
-            <span class="coach-stat-label font-mono">${(Number(ath.currentLoadKg) || 0).toFixed(1)} kg</span>
-          </div>
-          <div class="coach-squad-card-metrics">
-            <div>
-              <span class="coach-metric-label">MCV</span>
-              <div class="coach-squad-mcv">${(Number(ath.currentMcv) || 0).toFixed(2)} m/s</div>
-            </div>
-            <span class="coach-zone-badge ${zone.css} font-mono">${zone.label}</span>
-          </div>
-          <div class="coach-vl-gauge-container">
-            <div class="coach-vl-bar">
-              <div class="coach-vl-bar-fill ${vlBarClass}" style="width: ${vl}%;"></div>
-            </div>
-            <div class="coach-metric-footer font-mono">
-              <span>V-Loss: ${vl.toFixed(1)}%</span>
-              <span>Max: 20.0%</span>
+            <div class="coach-squad-pill-right">
+              <span class="coach-squad-lift-code coach-squad-pill-lift ${liftBadgeClass}">${escapeHtml(shortLift)}</span>
+              <span class="coach-squad-rpe coach-squad-pill-rpe font-mono">@${athRpe.toFixed(1)}</span>
             </div>
           </div>
-          <div class="coach-squad-card-actions">
+          <span class="coach-squad-status-pill sr-only ${statusClass}">${statusLabel}</span>
+          <div class="coach-squad-card-actions sr-only">
             <button type="button" class="coach-squad-action-btn focus-btn" data-action="focus" data-athlete-id="${escapeHtml(ath.id)}" aria-label="Focus ${escapeHtml(ath.name)}"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"></circle><circle cx="12" cy="12" r="3"></circle></svg><span class="sr-only">Focus</span></button>
           </div>
         </div>
@@ -2411,16 +2466,61 @@
     }
   }
 
+  // ── Coach Live Top Telemetry Strip Updater ──
+  function updateCoachLiveTopStrip(opts) {
+    if (!elements.topMovementVal && typeof document !== 'undefined') queryElements();
+    const liftRaw = (opts && opts.lift) || (currentAthlete && currentAthlete.currentLift) || 'Deadlift';
+    const cleanLift = formatDisplayLiftName(String(liftRaw).replace(/^Main\s+/i, ''));
+    const setNum = (opts && opts.setNumber) ? Number(opts.setNumber) : 1;
+    const isReady = Boolean(opts && opts.isReady);
+    const weight = (opts && typeof opts.weight === 'number' && isFinite(opts.weight)) ? opts.weight : getSafeWorkingWeight();
+    const targetRpe = (opts && typeof opts.targetRpe === 'number' && isFinite(opts.targetRpe)) ? opts.targetRpe : coachActiveTargetRpe;
+    const vl = Math.min(100, Math.max(0, Number(opts && opts.velocityLossPct) || 0));
+
+    if (elements.topMovementVal) {
+      elements.topMovementVal.textContent = isReady ? `${cleanLift} • Ready` : `${cleanLift} • Set ${setNum}`;
+    }
+    if (elements.topWeightVal) {
+      elements.topWeightVal.innerHTML = `${Number(weight || 0).toFixed(1)} <span class="weight-unit">kg</span>`;
+    }
+    if (elements.topTargetRpe) {
+      elements.topTargetRpe.textContent = `@${Number(targetRpe || 8.0).toFixed(1)}`;
+    }
+    if (elements.topVlVal) {
+      elements.topVlVal.textContent = `${vl.toFixed(1)}%`;
+      if (elements.topVlVal.classList) {
+        elements.topVlVal.classList.remove('fatigue-minimal', 'fatigue-optimal', 'fatigue-cutoff');
+        elements.topVlVal.classList.add(vl > 20.0 ? 'fatigue-cutoff' : (vl >= 10.0 ? 'fatigue-optimal' : 'fatigue-minimal'));
+      }
+    }
+    if (elements.topVlArcFill && elements.topVlArcFill.style) {
+      const circumference = 138.23; // 2 * Math.PI * 22
+      const ratio = Math.min(Math.max(vl / 30.0, 0), 1);
+      const offset = circumference - (circumference * ratio);
+      elements.topVlArcFill.style.strokeDasharray = circumference.toFixed(2);
+      elements.topVlArcFill.style.strokeDashoffset = offset.toFixed(2);
+      if (vl > 20.0) {
+        elements.topVlArcFill.style.stroke = '#FF3B30';
+      } else if (vl >= 10.0) {
+        elements.topVlArcFill.style.stroke = '#FFD700';
+      } else {
+        elements.topVlArcFill.style.stroke = '#00FF66';
+      }
+    }
+  }
+
   // ── Event Handlers ──
   function handleSetStarted(payload) {
     if (payload && payload.setId && payload.setId === lastProcessedSetId && activeRepsStream.length === 0) return;
     lastProcessedSetId = (payload && payload.setId) ? payload.setId : '';
 
+    coachSetJustStarted = true;
     activeRepsStream = [];
     coachActiveReps = [];
     coachActiveTrajectory = [];
     coachRep1Trajectory = null;
     coachSelectedRepIdx = -1;
+    coachHoveredRepIdx = -1;
     if (payload && payload.targetRpe) {
       coachActiveTargetRpe = Number(payload.targetRpe) || 8.0;
     }
@@ -2436,6 +2536,7 @@
       currentAthlete.restSeconds = 0;
       currentAthlete.currentLift = formatCanonicalLiftLabel(lift);
       currentAthlete.currentLoadKg = weight;
+      currentAthlete.currentVlPct = 0;
     }
 
     if (elements.activeLiftBadge) {
@@ -2474,13 +2575,22 @@
       elements.repsStream.innerHTML = '<span class="coach-empty-stream-msg">Set initiated. Lift with Eros to record repetitions...</span>';
     }
 
-    // Reset Bar Path Stage & RPE Pill
+    // Reset Bar Path Stage, Velocity Change Graph, Top Strip & RPE Pill
     if (elements.devSummary) {
       elements.devSummary.textContent = 'Max Dev: 0.0 cm • Eff: 100.0%';
     }
+    updateCoachLiveTopStrip({
+      lift,
+      setNumber: setNum,
+      weight,
+      targetRpe: coachActiveTargetRpe,
+      velocityLossPct: 0,
+      isReady: false
+    });
     renderCoachBarpathRepPills();
     updateCoachRpePill(8.0, 0, 0);
     renderCoachBarPathCanvas();
+    renderCoachVelocityChangeGraph();
 
     renderSquadOverview();
   }
@@ -2489,6 +2599,7 @@
     if (!payload) return;
     if (!elements.viewCoach) queryElements();
 
+    coachSetJustStarted = false;
     const repNum = payload.repNumber || (activeRepsStream.length + 1);
     const vel = typeof payload.velocity === 'number' ? payload.velocity : (payload.meanVelocity || 0);
     const peakVel = typeof payload.peakVelocity === 'number' ? payload.peakVelocity : (vel * 1.25);
@@ -2509,13 +2620,14 @@
       traj = synth.points;
     }
 
+    const repRpe = payload.rpe != null ? Number(payload.rpe) : 8.0;
     const repObj = {
       repNumber: repNum,
       velocity: vel,
       peakVelocity: peakVel,
       rom: rom,
       lossPercent: vl,
-      rpe: payload.rpe != null ? payload.rpe : 8.0,
+      rpe: repRpe,
       deviationCm: dev,
       maxDeviationCm: maxDev,
       pathEfficiencyPct: eff,
@@ -2535,6 +2647,11 @@
       currentAthlete.currentPv = peakVel;
       currentAthlete.currentRomCm = rom;
       currentAthlete.currentVlPct = vl;
+      currentAthlete.currentRpe = repRpe;
+      if (payload.lift) currentAthlete.currentLift = formatCanonicalLiftLabel(payload.lift);
+      if (typeof payload.weightKg === 'number' && payload.weightKg > 0) {
+        currentAthlete.currentLoadKg = payload.weightKg;
+      }
     }
 
     // Update Live Bento Values
@@ -2562,19 +2679,36 @@
       }
     }
 
+    const activeSetRef = getSafeActiveSet();
+    const activeLift = payload.lift || (activeSetRef && activeSetRef.lift) || (currentAthlete && currentAthlete.currentLift) || 'Deadlift';
+    const activeSetNum = payload.setNumber || (activeSetRef && activeSetRef.setNumber) || 1;
+    const activeWeight = (typeof payload.weightKg === 'number' && payload.weightKg > 0)
+      ? payload.weightKg
+      : ((activeSetRef && activeSetRef.weight) || (currentAthlete && currentAthlete.currentLoadKg) || getSafeWorkingWeight());
+    updateCoachLiveTopStrip({
+      lift: activeLift,
+      setNumber: activeSetNum,
+      weight: activeWeight,
+      targetRpe: coachActiveTargetRpe,
+      velocityLossPct: vl,
+      isReady: false
+    });
+
     // Append to Reps Stream
     renderRepsStream();
     renderSquadOverview();
 
-    // Render Pills and Load latest rep trajectory into Coach Bar Path
+    // Render Pills, Velocity Change Graph and Load latest rep trajectory into Coach Bar Path
     renderCoachBarpathRepPills();
     loadCoachRepTrajectory(coachActiveReps.length - 1);
+    renderCoachVelocityChangeGraph();
   }
 
   function handleSetCompleted(payload) {
     if (payload && payload.setId && payload.setId === lastCompletedSetId) return;
     lastCompletedSetId = (payload && payload.setId) ? payload.setId : '';
 
+    coachSetJustStarted = false;
     if (!elements.viewCoach) queryElements();
 
     if (payload && typeof payload === 'object') {
@@ -2612,6 +2746,11 @@
     if (currentAthlete) {
       currentAthlete.status = 'resting';
       currentAthlete.restSeconds = 0;
+      if (payload && payload.lift) currentAthlete.currentLift = formatCanonicalLiftLabel(payload.lift);
+      if (payload && typeof payload.weight === 'number' && payload.weight > 0) currentAthlete.currentLoadKg = payload.weight;
+      if (payload && (payload.avgRpe != null || payload.rpe != null)) {
+        currentAthlete.currentRpe = Number(payload.avgRpe != null ? payload.avgRpe : payload.rpe) || currentAthlete.currentRpe;
+      }
     }
 
     if (elements.activeSetTitle) {
@@ -2624,9 +2763,26 @@
       elements.sessionStatusText.textContent = 'Rest Interval';
     }
 
+    const doneLift = (payload && payload.lift) || (currentAthlete && currentAthlete.currentLift) || 'Deadlift';
+    const doneWeight = (payload && typeof payload.weight === 'number' && payload.weight > 0)
+      ? payload.weight
+      : ((currentAthlete && currentAthlete.currentLoadKg) || getSafeWorkingWeight());
+    const doneVl = payload
+      ? Number(payload.velocityLoss != null ? payload.velocityLoss : (payload.velocityLossPct != null ? payload.velocityLossPct : (currentAthlete ? currentAthlete.currentVlPct : 0)))
+      : (currentAthlete ? (currentAthlete.currentVlPct || 0) : 0);
+    updateCoachLiveTopStrip({
+      lift: doneLift,
+      setNumber: (payload && payload.setNumber) || 1,
+      weight: doneWeight,
+      targetRpe: coachActiveTargetRpe,
+      velocityLossPct: doneVl,
+      isReady: true
+    });
+
     renderSetsHistoryTable();
     updateSquadRibbon();
     renderSquadOverview();
+    renderCoachVelocityChangeGraph();
     if (activeCoachPanel === 'history') {
       renderAthleteHistoryPanel();
     } else if (activeCoachPanel === 'preparation') {
@@ -2808,10 +2964,23 @@
       if (elements.repsStream) {
         elements.repsStream.innerHTML = '<span class="coach-empty-stream-msg">No active set in progress. Start a set in Athlete view to begin streaming.</span>';
       }
+      updateCoachLiveTopStrip({
+        lift: fallbackLift,
+        setNumber: 1,
+        weight: (currentAthlete && currentAthlete.currentLoadKg) ? currentAthlete.currentLoadKg : getSafeWorkingWeight(),
+        targetRpe: coachActiveTargetRpe,
+        velocityLossPct: 0,
+        isReady: true
+      });
+      renderCoachBarPathCanvas();
+      renderCoachVelocityChangeGraph();
       return;
     }
 
     const lift = curSet.lift || fallbackLift;
+    const setWeight = curSet.weight || getSafeWorkingWeight();
+    const setTargetRpe = curSet.targetRpe || coachActiveTargetRpe || 8.0;
+    const setVl = curSet.velocityLossPct || 0;
     if (elements.activeLiftBadge) {
       const canonicalLift = formatCanonicalLiftLabel(lift);
       elements.activeLiftBadge.textContent = canonicalLift;
@@ -2823,12 +2992,12 @@
       elements.activeSetTitle.textContent = `${formatDisplayLiftName(lift)} — Set ${curSet.setNumber || 1}`;
     }
     if (elements.activeSetMeta) {
-      elements.activeSetMeta.textContent = `${(curSet.weight || getSafeWorkingWeight()).toFixed(1)} kg | Target RPE @${(curSet.targetRpe || 8.0).toFixed(1)}`;
+      elements.activeSetMeta.textContent = `${setWeight.toFixed(1)} kg | Target RPE @${setTargetRpe.toFixed(1)}`;
     }
     if (elements.liveMcv) elements.liveMcv.textContent = (curSet.avgVelocity || 0).toFixed(2);
     if (elements.livePv) elements.livePv.textContent = (curSet.maxVelocity || 0).toFixed(2);
     if (elements.liveRom) elements.liveRom.textContent = (curSet.rom || 56.2).toFixed(1);
-    if (elements.liveVl) elements.liveVl.textContent = `${(curSet.velocityLossPct || 0).toFixed(1)}%`;
+    if (elements.liveVl) elements.liveVl.textContent = `${setVl.toFixed(1)}%`;
     if (elements.liveZoneBadge) {
       const zone = classifyBryanMannZone(curSet.avgVelocity || 0, lift);
       elements.liveZoneBadge.textContent = zone.label;
@@ -2836,16 +3005,24 @@
     }
 
     if (elements.liveVlGauge) {
-      const vl = curSet.velocityLossPct || 0;
-      elements.liveVlGauge.style.width = `${Math.min(100, Math.max(0, vl))}%`;
-      if (vl >= 20.0) {
+      elements.liveVlGauge.style.width = `${Math.min(100, Math.max(0, setVl))}%`;
+      if (setVl >= 20.0) {
         elements.liveVlGauge.className = 'coach-vl-bar-fill cutoff';
-      } else if (vl >= 15.0) {
+      } else if (setVl >= 15.0) {
         elements.liveVlGauge.className = 'coach-vl-bar-fill warning';
       } else {
         elements.liveVlGauge.className = 'coach-vl-bar-fill';
       }
     }
+
+    updateCoachLiveTopStrip({
+      lift,
+      setNumber: curSet.setNumber || 1,
+      weight: setWeight,
+      targetRpe: setTargetRpe,
+      velocityLossPct: setVl,
+      isReady: false
+    });
 
     if (Array.isArray(curSet.reps) && curSet.reps.length > 0) {
       activeRepsStream = curSet.reps.map((r, idx) => ({
@@ -2867,6 +3044,10 @@
       renderRepsStream();
       renderCoachBarpathRepPills();
       loadCoachRepTrajectory(coachActiveReps.length - 1);
+      renderCoachVelocityChangeGraph();
+    } else {
+      renderCoachBarPathCanvas();
+      renderCoachVelocityChangeGraph();
     }
   }
 
@@ -3024,6 +3205,290 @@
     renderSetsHistoryTable();
   }
 
+  // ── Viewport-Fitting & Cross-Menu Canvas DPR Engine ──
+  function fitCoachLiveViewport() {
+    if (typeof document === 'undefined' || typeof window === 'undefined') return null;
+    const viewCoach = elements.viewCoach || document.getElementById('view-coach');
+    const panelLive = elements.panelLive || document.getElementById('coach-live-panel');
+    if (!viewCoach || !panelLive) return null;
+
+    const subview = typeof viewCoach.getAttribute === 'function' ? (viewCoach.getAttribute('data-coach-subview') || 'live') : 'live';
+    if (subview !== 'live' || activeCoachPanel !== 'live') return null;
+
+    const winW = Number(window.innerWidth) || 1280;
+    const winH = Number(window.innerHeight) || 800;
+
+    const squadBarW = Math.round(Math.max(206, Math.min(256, winW * 0.19)));
+    const topPillH = Math.round(Math.max(58, Math.min(72, winH * 0.072)));
+
+    const coachMain = viewCoach.querySelector ? viewCoach.querySelector('.coach-main') : null;
+    const topStrip = elements.liveTopStrip || document.getElementById('coach-live-top-strip');
+
+    let availableHeight = winH - 28;
+    if (panelLive && typeof panelLive.getBoundingClientRect === 'function') {
+      try {
+        const pRect = panelLive.getBoundingClientRect();
+        if (pRect && pRect.top > 0 && pRect.top < winH * 0.45) {
+          availableHeight = winH - pRect.top - 16;
+        } else if (coachMain && typeof coachMain.getBoundingClientRect === 'function') {
+          const mRect = coachMain.getBoundingClientRect();
+          if (mRect && mRect.height > 320 && mRect.top >= 0) {
+            availableHeight = Math.min(winH - mRect.top - 16, mRect.height - 16);
+          }
+        }
+      } catch (_) {}
+    }
+
+    let topStripH = topPillH;
+    if (topStrip && typeof topStrip.getBoundingClientRect === 'function') {
+      try {
+        const tRect = topStrip.getBoundingClientRect();
+        if (tRect && tRect.height >= 44 && tRect.height <= 180) {
+          topStripH = Math.round(tRect.height);
+        }
+      } catch (_) {}
+    }
+
+    const chromePadding = 42;
+    const stageH = Math.round(Math.max(320, availableHeight - topStripH - chromePadding));
+    const arenaH = Math.round(Math.max(stageH + topStripH + chromePadding, availableHeight));
+
+    const nextVars = {
+      squadW: `${squadBarW}px`,
+      topH: `${topPillH}px`,
+      stageH: `${stageH}px`,
+      arenaH: `${arenaH}px`
+    };
+
+    const changed = (
+      lastViewportVars.squadW !== nextVars.squadW ||
+      lastViewportVars.topH !== nextVars.topH ||
+      lastViewportVars.stageH !== nextVars.stageH ||
+      lastViewportVars.arenaH !== nextVars.arenaH
+    );
+
+    if (changed) {
+      lastViewportVars = nextVars;
+      [viewCoach, panelLive].forEach(el => {
+        if (!el || !el.style || typeof el.style.setProperty !== 'function') return;
+        el.style.setProperty('--coach-squad-bar-w', nextVars.squadW);
+        el.style.setProperty('--coach-top-pill-h', nextVars.topH);
+        el.style.setProperty('--coach-live-stage-h', nextVars.stageH);
+        el.style.setProperty('--coach-live-arena-h', nextVars.arenaH);
+      });
+    }
+    return nextVars;
+  }
+
+  function initCoachLiveResizeObserver() {
+    if (typeof ResizeObserver !== 'function' || typeof document === 'undefined') return;
+    if (coachCanvasResizeObserver) return;
+    const targets = [
+      elements.viewCoach || document.getElementById('view-coach'),
+      elements.panelLive || document.getElementById('coach-live-panel'),
+      elements.focalTelemetrySplit || document.getElementById('coach-focal-telemetry-split')
+    ].filter(Boolean);
+    if (targets.length === 0) return;
+
+    coachCanvasResizeObserver = new ResizeObserver(() => {
+      if (!isCoachMode || activeCoachPanel !== 'live') return;
+      if (coachViewportRaf && typeof cancelAnimationFrame === 'function') {
+        cancelAnimationFrame(coachViewportRaf);
+      }
+      const run = () => {
+        coachViewportRaf = null;
+        if (!isCoachMode || activeCoachPanel !== 'live') return;
+        fitCoachLiveViewport();
+        renderCoachBarPathCanvas();
+        renderCoachVelocityChangeGraph();
+      };
+      if (typeof requestAnimationFrame === 'function') {
+        coachViewportRaf = requestAnimationFrame(run);
+      } else {
+        run();
+      }
+    });
+    targets.forEach(t => {
+      try { coachCanvasResizeObserver.observe(t); } catch (_) {}
+    });
+  }
+
+  function syncCoachCanvasDpr(canvas, fallbackW, fallbackH) {
+    if (!canvas || typeof canvas.getContext !== 'function') {
+      return { ctx: null, w: fallbackW || 280, h: fallbackH || 210, dpr: 1, isHeadless: true };
+    }
+    const ctx = canvas.getContext('2d');
+    if (!ctx) {
+      return { ctx: null, w: fallbackW || 280, h: fallbackH || 210, dpr: 1, isHeadless: true };
+    }
+
+    let cssW = Number(canvas.clientWidth) || 0;
+    let cssH = Number(canvas.clientHeight) || 0;
+    if ((cssW < 40 || cssH < 80) && typeof canvas.getBoundingClientRect === 'function') {
+      try {
+        const rect = canvas.getBoundingClientRect();
+        if (rect) {
+          if (rect.width >= 40) cssW = rect.width;
+          if (rect.height >= 80) cssH = rect.height;
+        }
+      } catch (_) {}
+    }
+
+    if (cssW >= 40 && cssH >= 80) {
+      const dpr = Math.min(3, Math.max(1, (typeof window !== 'undefined' && Number(window.devicePixelRatio) > 0) ? Number(window.devicePixelRatio) : 1));
+      const targetW = Math.round(cssW * dpr);
+      const targetH = Math.round(cssH * dpr);
+      canvas._lastCssW = cssW;
+      canvas._lastCssH = cssH;
+      canvas._lastDpr = dpr;
+      if (canvas.width !== targetW) canvas.width = targetW;
+      if (canvas.height !== targetH) canvas.height = targetH;
+      if (typeof ctx.setTransform === 'function') {
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      }
+      return { ctx, w: cssW, h: cssH, dpr, isHeadless: false };
+    }
+
+    if (canvas._lastCssW >= 40 && canvas._lastCssH >= 80) {
+      const cachedDpr = canvas._lastDpr || 1;
+      if (typeof ctx.setTransform === 'function') {
+        ctx.setTransform(cachedDpr, 0, 0, cachedDpr, 0, 0);
+      }
+      return { ctx, w: canvas._lastCssW, h: canvas._lastCssH, dpr: cachedDpr, isHeadless: false };
+    }
+
+    const w = canvas.width || fallbackW || 280;
+    const h = canvas.height || fallbackH || 210;
+    if (typeof ctx.setTransform === 'function') {
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+    }
+    return { ctx, w, h, dpr: 1, isHeadless: true };
+  }
+
+  function refreshCoachLiveCanvases(skipSettleTimer) {
+    try {
+      if (activeCoachPanel === 'live') {
+        fitCoachLiveViewport();
+        renderCoachBarPathCanvas();
+        renderCoachVelocityChangeGraph();
+      }
+    } catch (_) {}
+
+    if (skipSettleTimer) return;
+
+    if (typeof requestAnimationFrame === 'function') {
+      requestAnimationFrame(() => {
+        if (!isCoachMode || activeCoachPanel !== 'live') return;
+        try {
+          fitCoachLiveViewport();
+          renderCoachBarPathCanvas();
+          renderCoachVelocityChangeGraph();
+        } catch (_) {}
+      });
+    }
+    if (typeof setTimeout === 'function') {
+      if (coachCanvasSettleTimer) clearTimeout(coachCanvasSettleTimer);
+      coachCanvasSettleTimer = setTimeout(() => {
+        coachCanvasSettleTimer = null;
+        if (!isCoachMode || activeCoachPanel !== 'live') return;
+        try {
+          fitCoachLiveViewport();
+          renderCoachBarPathCanvas();
+          renderCoachVelocityChangeGraph();
+        } catch (_) {}
+      }, 280);
+      if (coachCanvasSettleTimer && typeof coachCanvasSettleTimer.unref === 'function') {
+        coachCanvasSettleTimer.unref();
+      }
+    }
+  }
+
+  function getCoachExertionRgb(d) {
+    const t = Math.max(0, Math.min(1, Number(d) || 0));
+    let r, g, b;
+    if (t <= 0.30) {
+      const u = t / 0.30;
+      r = Math.round(255 + u * (0 - 255));
+      g = Math.round(255 + u * (229 - 255));
+      b = 255;
+    } else if (t <= 0.65) {
+      const u = (t - 0.30) / 0.35;
+      r = Math.round(0 + u * 255);
+      g = Math.round(229 + u * (184 - 229));
+      b = Math.round(255 + u * (0 - 255));
+    } else {
+      const u = (t - 0.65) / 0.35;
+      r = 255;
+      g = Math.round(184 + u * (59 - 184));
+      b = Math.round(0 + u * 48);
+    }
+    return { r, g, b, css: `rgb(${r}, ${g}, ${b})` };
+  }
+
+  function getCoachVelocityCurveRgb(d) {
+    const t = Math.max(0, Math.min(1, Number(d) || 0));
+    let r, g, b;
+    if (t <= 0.33) {
+      const u = t / 0.33;
+      r = 0;
+      g = Math.round(255 + u * (229 - 255));
+      b = Math.round(102 + u * (255 - 102));
+    } else if (t <= 0.66) {
+      const u = (t - 0.33) / 0.33;
+      r = Math.round(0 + u * 255);
+      g = Math.round(229 + u * (184 - 229));
+      b = Math.round(255 + u * (0 - 255));
+    } else {
+      const u = (t - 0.66) / 0.34;
+      r = 255;
+      g = Math.round(184 + u * (59 - 184));
+      b = Math.round(0 + u * 48);
+    }
+    return { r, g, b, css: `rgb(${r}, ${g}, ${b})` };
+  }
+
+  function computeCoachRepDifficulty(rep, repNumber, maxSetMeanVel) {
+    const rpeVal = (rep && typeof rep.rpe === 'number' && !isNaN(rep.rpe)) ? rep.rpe : 7.5;
+    const meanVel = (rep && typeof rep.velocity === 'number' && !isNaN(rep.velocity)) ? rep.velocity : 0.5;
+    const rpeFactor = Math.max(0, Math.min(1, (rpeVal - 6.0) / 4.0));
+    const velDrop = maxSetMeanVel > 0 ? Math.max(0, (maxSetMeanVel - meanVel) / maxSetMeanVel) : 0;
+    return Math.max(0, Math.min(1, Math.max(rpeFactor, velDrop / 0.25 + (repNumber - 1) * 0.05)));
+  }
+
+  function getCoachVelGraphReps() {
+    if (Array.isArray(coachActiveReps) && coachActiveReps.length > 0) {
+      return coachActiveReps;
+    }
+    if (coachSetJustStarted) return [];
+    const activeSetRef = getSafeActiveSet();
+    if (activeSetRef && Array.isArray(activeSetRef.reps) && activeSetRef.reps.length > 0) {
+      return activeSetRef.reps;
+    }
+    return [];
+  }
+
+  function findCoachVelGraphHit(clientX, clientY, canvas) {
+    if (!canvas || typeof canvas.getBoundingClientRect !== 'function') return null;
+    const rect = canvas.getBoundingClientRect();
+    if (!rect || rect.width <= 0 || rect.height <= 0) return null;
+    const x = clientX - rect.left;
+    const y = clientY - rect.top;
+    let best = null;
+    let bestDist = Infinity;
+    for (let i = 0; i < coachVelGraphHits.length; i++) {
+      const t = coachVelGraphHits[i];
+      const dMean = Math.hypot(x - t.x, y - t.y);
+      const dPeak = Math.hypot(x - t.x, y - t.peakY);
+      const dCol = Math.abs(x - t.x);
+      const d = Math.min(dMean, dPeak);
+      if ((d <= 28 || dCol <= 20) && d < bestDist) {
+        bestDist = d;
+        best = t;
+      }
+    }
+    return best;
+  }
+
   // ── Coach Bar Path & Replay Engine (Requirement R2) ──
   function initCoachBarpathHandlers() {
     if (!elements.barpathCard) queryElements();
@@ -3054,62 +3519,108 @@
       elements.barpathScrubber._coachBound = true;
     }
 
+    const velCanvas = elements.velgraphCanvas || (typeof document !== 'undefined' ? document.getElementById('coach-velocity-change-canvas') : null);
+    if (velCanvas && !velCanvas._coachVelBound && typeof velCanvas.addEventListener === 'function') {
+      velCanvas.addEventListener('click', (e) => {
+        const hit = findCoachVelGraphHit(e.clientX, e.clientY, velCanvas);
+        if (hit && typeof hit.repIdx === 'number') {
+          loadCoachRepTrajectory(hit.repIdx);
+          playCoachReplay();
+        }
+      });
+      velCanvas.addEventListener('mousemove', (e) => {
+        const hit = findCoachVelGraphHit(e.clientX, e.clientY, velCanvas);
+        if (velCanvas.style) {
+          velCanvas.style.cursor = hit ? 'pointer' : 'default';
+        }
+        const nextHover = hit ? hit.repIdx : -1;
+        if (nextHover !== coachHoveredRepIdx) {
+          coachHoveredRepIdx = nextHover;
+          renderCoachVelocityChangeGraph();
+        }
+      });
+      velCanvas.addEventListener('mouseleave', () => {
+        if (velCanvas.style) velCanvas.style.cursor = 'default';
+        if (coachHoveredRepIdx !== -1) {
+          coachHoveredRepIdx = -1;
+          renderCoachVelocityChangeGraph();
+        }
+      });
+      velCanvas._coachVelBound = true;
+    }
+
     renderCoachBarPathCanvas();
+    renderCoachVelocityChangeGraph();
   }
 
   function renderCoachBarPathCanvas() {
     if (!elements.barpathCanvas) queryElements();
     const canvas = elements.barpathCanvas;
-    if (!canvas || typeof canvas.getContext !== 'function') return;
-    const ctx = canvas.getContext('2d');
+    const { ctx, w, h, isHeadless } = syncCoachCanvasDpr(canvas, 280, 420);
     if (!ctx) return;
 
-    const w = canvas.width || 280;
-    const h = canvas.height || 210;
-
-    // Clear canvas
     ctx.clearRect(0, 0, w, h);
 
-    const plumbX = w / 2; // 140
-    const topY = 25;
-    const botY = h - 25; // 185
-    const corridorWidth2cm = 32; // ~16px per cm
-    const corridorWidth4cm = 64;
+    const pts = coachActiveTrajectory;
+    const maxAbsDx = (pts && pts.length)
+      ? Math.max(2.0, ...pts.map(pt => Math.abs(Number(pt && pt.dx) || 0)))
+      : 2.0;
+    const cmRange = Math.max(4.5, maxAbsDx + 0.8);
+    const scaleX = Math.min(24, Math.max(6, (w / 2 - 12) / cmRange));
+    const plumbX = w / 2;
+    const topY = isHeadless ? 25 : Math.max(22, Math.round(h * 0.07));
+    const botY = isHeadless ? Math.max(topY + 40, h - 25) : Math.max(topY + 60, h - Math.max(22, Math.round(h * 0.07)));
+    const travelY = botY - topY;
+
+    const mapX = (dx) => Math.max(8, Math.min(w - 8, plumbX + (Number(dx) || 0) * scaleX));
 
     if (coachCanvasMode === 'PATH') {
-      // Mode A: Sagittal 2D Deviation (cm vs % ROM)
       ctx.save();
 
-      // 0.0 cm plumb line
-      ctx.beginPath();
-      ctx.strokeStyle = 'rgba(255, 255, 255, 0.25)';
+      // Optimal ±2.0 cm green corridor wash + dashed boundaries
+      ctx.fillStyle = 'rgba(0, 255, 102, 0.04)';
+      ctx.fillRect(plumbX - 2 * scaleX, topY, 4 * scaleX, travelY);
+
+      ctx.strokeStyle = 'rgba(0, 255, 102, 0.28)';
       ctx.lineWidth = 1;
+      if (typeof ctx.setLineDash === 'function') ctx.setLineDash([3, 3]);
+      ctx.beginPath();
+      ctx.moveTo(plumbX - 2 * scaleX, topY);
+      ctx.lineTo(plumbX - 2 * scaleX, botY);
+      ctx.moveTo(plumbX + 2 * scaleX, topY);
+      ctx.lineTo(plumbX + 2 * scaleX, botY);
+      ctx.stroke();
+
+      // Caution ±4.0 cm amber corridor boundaries
+      ctx.strokeStyle = 'rgba(255, 184, 0, 0.20)';
+      ctx.beginPath();
+      ctx.moveTo(plumbX - 4 * scaleX, topY);
+      ctx.lineTo(plumbX - 4 * scaleX, botY);
+      ctx.moveTo(plumbX + 4 * scaleX, topY);
+      ctx.lineTo(plumbX + 4 * scaleX, botY);
+      ctx.stroke();
+
+      // Central 0.0 cm dashed plumb line
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.35)';
       if (typeof ctx.setLineDash === 'function') ctx.setLineDash([4, 4]);
-      ctx.moveTo(plumbX, topY - 10);
-      ctx.lineTo(plumbX, botY + 10);
+      ctx.beginPath();
+      ctx.moveTo(plumbX, topY - 8);
+      ctx.lineTo(plumbX, botY + 8);
       ctx.stroke();
       if (typeof ctx.setLineDash === 'function') ctx.setLineDash([]);
 
-      // ±2.0 cm corridor
-      ctx.strokeStyle = 'rgba(0, 229, 255, 0.12)';
-      ctx.strokeRect(plumbX - corridorWidth2cm, topY, corridorWidth2cm * 2, botY - topY);
-
-      // ±4.0 cm corridor
-      ctx.strokeStyle = 'rgba(255, 59, 48, 0.08)';
-      ctx.strokeRect(plumbX - corridorWidth4cm, topY, corridorWidth4cm * 2, botY - topY);
-
-      // Rep 1 Ghost Trail (if active rep is > 0)
+      // Rep 1 Ghost Trail (dashed) if inspecting rep > 1
       if (coachRep1Trajectory && coachRep1Trajectory.length > 1 && coachSelectedRepIdx > 0) {
         ctx.beginPath();
-        ctx.strokeStyle = 'rgba(255, 255, 255, 0.25)';
+        ctx.strokeStyle = 'rgba(255, 255, 255, 0.20)';
         ctx.lineWidth = 1.5;
-        if (typeof ctx.setLineDash === 'function') ctx.setLineDash([3, 3]);
+        if (typeof ctx.setLineDash === 'function') ctx.setLineDash([4, 4]);
+        const maxRom1 = coachRep1Trajectory[coachRep1Trajectory.length - 1]?.y || 54.0;
         coachRep1Trajectory.forEach((pt, i) => {
           const ptRom = (pt.y != null) ? pt.y : 0;
-          const maxRom = coachRep1Trajectory[coachRep1Trajectory.length - 1]?.y || 54.0;
-          const pct = maxRom > 0 ? ptRom / maxRom : i / (coachRep1Trajectory.length - 1);
-          const px = plumbX + (pt.dx || 0) * 16;
-          const py = botY - pct * (botY - topY);
+          const pct = maxRom1 > 0 ? Math.max(0, Math.min(1, ptRom / maxRom1)) : i / (coachRep1Trajectory.length - 1);
+          const px = mapX(pt.dx);
+          const py = botY - pct * travelY;
           if (i === 0) ctx.moveTo(px, py);
           else ctx.lineTo(px, py);
         });
@@ -3117,52 +3628,86 @@
         if (typeof ctx.setLineDash === 'function') ctx.setLineDash([]);
       }
 
-      // Active Trajectory Curve up to coachScrubProgress
-      const pts = coachActiveTrajectory;
       if (pts && pts.length > 1) {
         const totalPts = pts.length;
         const visiblePtsCount = Math.max(2, Math.min(totalPts, Math.ceil(coachScrubProgress * totalPts)));
         const maxRom = pts[totalPts - 1]?.y || 54.0;
+        const currentRep = (coachSelectedRepIdx >= 0 && coachActiveReps[coachSelectedRepIdx]) ? coachActiveReps[coachSelectedRepIdx] : {};
+        const maxSetMean = coachActiveReps.length > 0 ? Math.max(...coachActiveReps.map(r => Number(r && r.velocity) || 0)) : 0;
+        const baseDiff = computeCoachRepDifficulty(currentRep, Math.max(1, coachSelectedRepIdx + 1), maxSetMean);
+
+        const segColorForPoint = (pt, idx) => {
+          const drift = Math.abs(pt.dx || 0);
+          const driftFactor = drift > 3.5 ? 1.0 : (drift > 2.0 ? 0.65 : (drift / 4.5));
+          const romP = totalPts > 1 ? idx / (totalPts - 1) : 1.0;
+          const intensity = Math.max(driftFactor, Math.min(1, baseDiff * (0.4 + 0.65 * romP)));
+          return getCoachExertionRgb(intensity);
+        };
 
         for (let i = 1; i < visiblePtsCount; i++) {
           const pPrev = pts[i - 1];
           const pCur = pts[i];
-          const pctPrev = maxRom > 0 ? (pPrev.y || 0) / maxRom : (i - 1) / (totalPts - 1);
-          const pctCur = maxRom > 0 ? (pCur.y || 0) / maxRom : i / (totalPts - 1);
+          const pctPrev = maxRom > 0 ? Math.max(0, Math.min(1, (pPrev.y || 0) / maxRom)) : (i - 1) / (totalPts - 1);
+          const pctCur = maxRom > 0 ? Math.max(0, Math.min(1, (pCur.y || 0) / maxRom)) : i / (totalPts - 1);
 
-          const x1 = plumbX + (pPrev.dx || 0) * 16;
-          const y1 = botY - pctPrev * (botY - topY);
-          const x2 = plumbX + (pCur.dx || 0) * 16;
-          const y2 = botY - pctCur * (botY - topY);
-
-          // Color-grade segments by drift deviation
-          const drift = Math.abs(pCur.dx || 0);
-          let segColor = '#00FF66';
-          if (drift > 3.5) segColor = '#FF3B30';
-          else if (drift > 2.0) segColor = '#FFB800';
+          const x1 = mapX(pPrev.dx);
+          const y1 = botY - pctPrev * travelY;
+          const x2 = mapX(pCur.dx);
+          const y2 = botY - pctCur * travelY;
+          const rgb = segColorForPoint(pCur, i);
 
           ctx.beginPath();
-          ctx.strokeStyle = segColor;
-          ctx.lineWidth = 2.5;
+          ctx.strokeStyle = rgb.css;
+          ctx.lineWidth = 2.75;
           ctx.lineCap = 'round';
+          ctx.lineJoin = 'round';
           ctx.moveTo(x1, y1);
           ctx.lineTo(x2, y2);
           ctx.stroke();
         }
 
+        // Turnaround inflection ring
+        if (coachScrubProgress >= 0.45) {
+          const turnPt = pts[0];
+          const turnPct = maxRom > 0 ? Math.max(0, Math.min(1, (turnPt.y || 0) / maxRom)) : 0;
+          ctx.beginPath();
+          ctx.strokeStyle = 'rgba(255, 255, 255, 0.55)';
+          ctx.lineWidth = 1.25;
+          ctx.arc(mapX(turnPt.dx), botY - turnPct * travelY, 6, 0, Math.PI * 2);
+          ctx.stroke();
+        }
+
         // Barbell Puck at current scrub point
         const curPt = pts[visiblePtsCount - 1];
-        const curPct = maxRom > 0 ? (curPt.y || 0) / maxRom : (visiblePtsCount - 1) / (totalPts - 1);
-        const puckX = plumbX + (curPt.dx || 0) * 16;
-        const puckY = botY - curPct * (botY - topY);
+        const curPct = maxRom > 0 ? Math.max(0, Math.min(1, (curPt.y || 0) / maxRom)) : (visiblePtsCount - 1) / (totalPts - 1);
+        const puckX = mapX(curPt.dx);
+        const puckY = botY - curPct * travelY;
+        const puckRgb = segColorForPoint(curPt, visiblePtsCount - 1);
+
+        ctx.fillStyle = `rgba(${puckRgb.r}, ${puckRgb.g}, ${puckRgb.b}, 0.34)`;
+        ctx.beginPath();
+        ctx.arc(puckX, puckY, 9, 0, Math.PI * 2);
+        ctx.fill();
 
         ctx.beginPath();
-        ctx.arc(puckX, puckY, 6, 0, Math.PI * 2);
-        ctx.fillStyle = '#00E5FF';
+        ctx.arc(puckX, puckY, 4.5, 0, Math.PI * 2);
+        ctx.fillStyle = coachScrubProgress >= 0.99 && baseDiff >= 0.35 ? puckRgb.css : '#ffffff';
         ctx.fill();
         ctx.strokeStyle = '#ffffff';
-        ctx.lineWidth = 2;
+        ctx.lineWidth = 1.5;
         ctx.stroke();
+      } else {
+        // Crisp idle dot without any "Ready" or "Waiting" fillText
+        const liftStr = String((currentAthlete && currentAthlete.currentLift) || 'Deadlift').toLowerCase();
+        const idleY = liftStr.includes('dead') ? botY : topY;
+        ctx.fillStyle = 'rgba(255, 255, 255, 0.20)';
+        ctx.beginPath();
+        ctx.arc(plumbX, idleY, 8, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#ffffff';
+        ctx.beginPath();
+        ctx.arc(plumbX, idleY, 4, 0, Math.PI * 2);
+        ctx.fill();
       }
 
       ctx.restore();
@@ -3170,7 +3715,6 @@
       // Mode B: Velocity vs ROM Profile (Instantaneous m/s vs % ROM)
       ctx.save();
 
-      // Axis grid
       ctx.strokeStyle = 'rgba(255, 255, 255, 0.12)';
       ctx.lineWidth = 1;
       ctx.beginPath();
@@ -3179,12 +3723,11 @@
       ctx.lineTo(w - 20, botY);
       ctx.stroke();
 
-      const pts = coachActiveTrajectory;
       if (pts && pts.length > 1) {
         const totalPts = pts.length;
         const visiblePtsCount = Math.max(2, Math.min(totalPts, Math.ceil(coachScrubProgress * totalPts)));
         const maxRom = pts[totalPts - 1]?.y || 54.0;
-        const maxV = 1.2; // ceiling 1.2 m/s
+        const maxV = 1.2;
 
         ctx.beginPath();
         ctx.strokeStyle = '#00E5FF';
@@ -3196,18 +3739,17 @@
           const pct = maxRom > 0 ? (pt.y || 0) / maxRom : i / (totalPts - 1);
           const vel = Math.min(maxV, Math.max(0, pt.v || 0));
           const px = 35 + (vel / maxV) * (w - 60);
-          const py = botY - pct * (botY - topY);
+          const py = botY - pct * travelY;
           if (i === 0) ctx.moveTo(px, py);
           else ctx.lineTo(px, py);
         }
         ctx.stroke();
 
-        // Cursor Puck
         const curPt = pts[visiblePtsCount - 1];
         const curPct = maxRom > 0 ? (curPt.y || 0) / maxRom : (visiblePtsCount - 1) / (totalPts - 1);
         const curV = Math.min(maxV, Math.max(0, curPt.v || 0));
         const puckX = 35 + (curV / maxV) * (w - 60);
-        const puckY = botY - curPct * (botY - topY);
+        const puckY = botY - curPct * travelY;
 
         ctx.beginPath();
         ctx.arc(puckX, puckY, 6, 0, Math.PI * 2);
@@ -3217,6 +3759,231 @@
         ctx.lineWidth = 2;
         ctx.stroke();
       }
+      ctx.restore();
+    }
+  }
+
+  function renderCoachVelocityChangeGraph() {
+    if (!elements.velgraphCanvas && typeof document !== 'undefined') queryElements();
+    const canvas = elements.velgraphCanvas || (typeof document !== 'undefined' ? document.getElementById('coach-velocity-change-canvas') : null);
+    const { ctx, w, h } = syncCoachCanvasDpr(canvas, 760, 420);
+
+    const reps = getCoachVelGraphReps();
+    const maxMeanVel = reps.length > 0 ? Math.max(...reps.map(r => Number(r && r.velocity) || 0)) : 0;
+
+    const series = reps.map((rep, i) => {
+      const repNumber = (rep && rep.repNumber) || (i + 1);
+      const meanVelocity = Math.max(0.05, Number(rep && rep.velocity) || 0);
+      const peakVelocity = Math.max(meanVelocity, Number(rep && rep.peakVelocity) || Number((meanVelocity * 1.25).toFixed(2)));
+      const rpe = (rep && typeof rep.rpe === 'number' && !isNaN(rep.rpe)) ? rep.rpe : 8.0;
+      const difficulty = computeCoachRepDifficulty(rep, repNumber, maxMeanVel);
+      return { repNumber, meanVelocity, peakVelocity, rpe, difficulty, repIdx: i };
+    });
+
+    const peakReadoutEl = elements.graphPeakVal || (typeof document !== 'undefined' ? document.getElementById('coach-graph-peak-val') : null);
+    const meanReadoutEl = elements.graphMeanVal || (typeof document !== 'undefined' ? document.getElementById('coach-graph-mean-val') : null);
+    const activeRepIdx = (coachSelectedRepIdx >= 0 && coachSelectedRepIdx < series.length)
+      ? coachSelectedRepIdx
+      : (series.length - 1);
+    const activeSample = activeRepIdx >= 0 ? series[activeRepIdx] : null;
+    if (peakReadoutEl) peakReadoutEl.textContent = activeSample ? activeSample.peakVelocity.toFixed(2) : '0.00';
+    if (meanReadoutEl) meanReadoutEl.textContent = activeSample ? activeSample.meanVelocity.toFixed(2) : '0.00';
+
+    if (!ctx) return;
+
+    ctx.clearRect(0, 0, w, h);
+
+    let yMin = 0.0;
+    let yMax = 1.0;
+    const xMax = Math.max(5, series.length);
+    if (series.length > 0) {
+      const dataMin = Math.min(...series.map(s => s.meanVelocity));
+      const dataMax = Math.max(...series.map(s => Math.max(s.peakVelocity, s.meanVelocity)));
+      yMin = dataMin < 0.25 ? 0.0 : Math.max(0, Math.floor((dataMin - 0.12) * 10) / 10);
+      yMax = Math.max(0.90, Math.ceil((dataMax + 0.12) * 10) / 10);
+    }
+
+    const pad = { left: 34, right: 18, top: 22, bottom: 30 };
+    const plotW = Math.max(40, w - pad.left - pad.right);
+    const plotH = Math.max(40, h - pad.top - pad.bottom);
+
+    const mapX = (repNum) => {
+      if (xMax <= 1) return pad.left + plotW / 2;
+      return pad.left + ((repNum - 1) / (xMax - 1)) * plotW;
+    };
+    const mapY = (v) => {
+      const norm = (v - yMin) / Math.max(0.1, yMax - yMin);
+      return pad.top + plotH - Math.max(0, Math.min(1, norm)) * plotH;
+    };
+
+    // Subtle horizontal gridlines
+    ctx.save();
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.06)';
+    ctx.lineWidth = 1;
+    if (typeof ctx.setLineDash === 'function') ctx.setLineDash([]);
+    [0.0, 0.33, 0.66, 1.0].forEach(frac => {
+      const hy = pad.top + plotH * frac;
+      ctx.beginPath();
+      ctx.moveTo(pad.left, hy);
+      ctx.lineTo(w - pad.right, hy);
+      ctx.stroke();
+    });
+
+    // Minimal Y & X axis labels
+    ctx.fillStyle = '#71717a';
+    ctx.font = "10px 'Helvetica Neue', Helvetica, Arial, sans-serif";
+    ctx.textAlign = 'left';
+    ctx.fillText('v (m/s)', pad.left, 12);
+    const midV = (yMin + yMax) / 2;
+    ctx.fillText(yMax.toFixed(1), 4, pad.top + 4);
+    ctx.fillText(midV.toFixed(1), 4, pad.top + plotH * 0.5 + 3);
+    ctx.fillText(yMin.toFixed(1), 4, pad.top + plotH);
+
+    const tickY = pad.top + plotH + 12;
+    const slotCount = Math.max(5, series.length);
+    ctx.textAlign = 'center';
+    for (let n = 1; n <= slotCount; n++) {
+      if (slotCount > 10 && n !== 1 && n !== slotCount && n % 2 === 0) continue;
+      ctx.fillText(String(n), mapX(n), tickY);
+    }
+
+    ctx.textAlign = 'right';
+    ctx.fillText('n. reps', w - pad.right, h - 5);
+    ctx.restore();
+
+    coachVelGraphHits = [];
+    if (series.length === 0) return;
+
+    const coords = series.map(pt => ({
+      x: mapX(pt.repNumber),
+      yMean: mapY(pt.meanVelocity),
+      yPeak: mapY(pt.peakVelocity),
+      repNumber: pt.repNumber,
+      repIdx: pt.repIdx,
+      meanVelocity: pt.meanVelocity,
+      peakVelocity: pt.peakVelocity,
+      rpe: pt.rpe,
+      difficulty: pt.difficulty,
+      rgb: getCoachVelocityCurveRgb(pt.difficulty)
+    }));
+
+    const latestCoord = coords[coords.length - 1];
+
+    // Area gradient infill under Mean Velocity curve
+    if (coords.length >= 2 && typeof ctx.createLinearGradient === 'function') {
+      ctx.save();
+      const grad = ctx.createLinearGradient(0, pad.top, 0, pad.top + plotH);
+      grad.addColorStop(0, `rgba(${latestCoord.rgb.r}, ${latestCoord.rgb.g}, ${latestCoord.rgb.b}, 0.16)`);
+      grad.addColorStop(1, `rgba(${latestCoord.rgb.r}, ${latestCoord.rgb.g}, ${latestCoord.rgb.b}, 0.00)`);
+      ctx.fillStyle = grad;
+      ctx.beginPath();
+      ctx.moveTo(coords[0].x, pad.top + plotH);
+      coords.forEach(c => ctx.lineTo(c.x, c.yMean));
+      ctx.lineTo(latestCoord.x, pad.top + plotH);
+      ctx.closePath();
+      ctx.fill();
+      ctx.restore();
+    }
+
+    // Peak Velocity dashed #00E5FF curve
+    if (coords.length >= 2) {
+      ctx.save();
+      ctx.strokeStyle = 'rgba(0, 229, 255, 0.72)';
+      ctx.lineWidth = 1.85;
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+      if (typeof ctx.setLineDash === 'function') ctx.setLineDash([5, 4]);
+      ctx.beginPath();
+      ctx.moveTo(coords[0].x, coords[0].yPeak);
+      for (let i = 1; i < coords.length; i++) {
+        ctx.lineTo(coords[i].x, coords[i].yPeak);
+      }
+      ctx.stroke();
+      if (typeof ctx.setLineDash === 'function') ctx.setLineDash([]);
+      ctx.restore();
+    }
+
+    // Mean Velocity solid exertion-gradient curve
+    if (coords.length >= 2) {
+      ctx.save();
+      ctx.lineWidth = 2.6;
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+      if (typeof ctx.setLineDash === 'function') ctx.setLineDash([]);
+      for (let i = 1; i < coords.length; i++) {
+        ctx.strokeStyle = coords[i].rgb.css;
+        ctx.beginPath();
+        ctx.moveTo(coords[i - 1].x, coords[i - 1].yMean);
+        ctx.lineTo(coords[i].x, coords[i].yMean);
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+
+    // Nodes & hit targets
+    const calloutIdx = coachHoveredRepIdx >= 0 && coachHoveredRepIdx < coords.length
+      ? coachHoveredRepIdx
+      : (coachSelectedRepIdx >= 0 && coachSelectedRepIdx < coords.length ? coachSelectedRepIdx : coords.length - 1);
+
+    coords.forEach((c, idx) => {
+      const isFocused = idx === calloutIdx;
+
+      ctx.save();
+      ctx.fillStyle = 'rgba(0, 229, 255, 0.25)';
+      ctx.beginPath();
+      ctx.arc(c.x, c.yPeak, isFocused ? 9 : 7, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.fillStyle = '#00E5FF';
+      ctx.beginPath();
+      ctx.arc(c.x, c.yPeak, isFocused ? 4.2 : 3.5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+
+      ctx.save();
+      ctx.fillStyle = `rgba(${c.rgb.r}, ${c.rgb.g}, ${c.rgb.b}, 0.28)`;
+      ctx.beginPath();
+      ctx.arc(c.x, c.yMean, isFocused ? 11 : 9.5, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.fillStyle = '#212121';
+      ctx.beginPath();
+      ctx.arc(c.x, c.yMean, isFocused ? 7.2 : 6.2, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.fillStyle = c.rgb.css;
+      ctx.beginPath();
+      ctx.arc(c.x, c.yMean, isFocused ? 5.6 : 4.8, 0, Math.PI * 2);
+      ctx.fill();
+
+      if (isFocused) {
+        ctx.strokeStyle = 'rgba(255, 255, 255, 0.75)';
+        ctx.lineWidth = 1.25;
+        ctx.beginPath();
+        ctx.arc(c.x, c.yMean, 9, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+      ctx.restore();
+
+      coachVelGraphHits.push({
+        x: c.x,
+        y: c.yMean,
+        peakY: c.yPeak,
+        repIdx: c.repIdx,
+        repNumber: c.repNumber
+      });
+    });
+
+    // Crisp active dot callouts
+    const focusCoord = coords[calloutIdx];
+    if (focusCoord) {
+      ctx.save();
+      ctx.font = "10px 'Helvetica Neue', Helvetica, Arial, sans-serif";
+      ctx.textAlign = focusCoord.x > w - 48 ? 'right' : (focusCoord.x < pad.left + 26 ? 'left' : 'center');
+      ctx.fillStyle = '#00E5FF';
+      ctx.fillText(focusCoord.peakVelocity.toFixed(2), focusCoord.x, Math.max(13, focusCoord.yPeak - 10));
+      ctx.fillStyle = focusCoord.rgb.css;
+      ctx.fillText(focusCoord.meanVelocity.toFixed(2), focusCoord.x, Math.min(pad.top + plotH - 4, focusCoord.yMean + 17));
       ctx.restore();
     }
   }
@@ -3390,6 +4157,7 @@
     updateCoachRpePill(rep.rpe || 8.0, maxDev, rep.lossPercent || 0);
 
     renderCoachBarPathCanvas();
+    renderCoachVelocityChangeGraph();
   }
 
   function updateCoachRpePill(rpeVal, deviationCm = 0, lossPct = 0) {
@@ -3530,9 +4298,11 @@
       coachRep1Trajectory = null;
     }
 
+    coachSetJustStarted = false;
     renderCoachBarpathRepPills();
     loadCoachRepTrajectory(0);
     playCoachReplay();
+    renderCoachVelocityChangeGraph();
     showFeedbackMessage(`Loaded Set ${targetSet.setNumber} trajectory for replay`);
   }
 
@@ -3815,6 +4585,9 @@
     // 3. Pin #coach-rpe-target-pin when targetRpe is prescribed
     if (payload.targetRpe !== undefined) {
       coachActiveTargetRpe = payload.targetRpe;
+      if (elements.topTargetRpe) {
+        elements.topTargetRpe.textContent = `@${coachActiveTargetRpe.toFixed(1)}`;
+      }
       const pin = elements.rpeTargetPin || (typeof document !== 'undefined' ? document.getElementById('coach-rpe-target-pin') : null);
       if (pin) {
         const targetPct = Math.min(100, Math.max(10, coachActiveTargetRpe * 10));
@@ -4069,6 +4842,7 @@
       }
     } catch (_) {}
     updateCoachSidebarTicker();
+    refreshCoachLiveCanvases();
     return nextCollapsed;
   }
 
@@ -4076,10 +4850,18 @@
     const sec = String(section || 'live');
     if (!elements.panelLive) queryElements();
 
+    const subviewValues = ['live', 'roster', 'prescriptions', 'sync', 'history', 'preparation'];
+    if (elements.viewCoach && typeof elements.viewCoach.setAttribute === 'function' && subviewValues.includes(sec)) {
+      elements.viewCoach.setAttribute('data-coach-subview', sec);
+    }
+
     if (sec === 'history' || sec === 'preparation') {
       switchCoachPanel(sec);
       updateCoachNavActiveState(sec);
       writePersistedState(COACH_SECTION_KEY, sec);
+      if (elements.viewCoach && typeof elements.viewCoach.setAttribute === 'function') {
+        elements.viewCoach.setAttribute('data-coach-subview', sec);
+      }
       return sec;
     }
 
@@ -4090,6 +4872,9 @@
     }
 
     switchCoachPanel('live');
+    if (elements.viewCoach && typeof elements.viewCoach.setAttribute === 'function' && subviewValues.includes(sec)) {
+      elements.viewCoach.setAttribute('data-coach-subview', sec);
+    }
     updateCoachNavActiveState(sec);
     writePersistedState(COACH_SECTION_KEY, sec);
 
@@ -4100,6 +4885,7 @@
           try { window.scrollTo({ top: 0, behavior: 'smooth' }); } catch (_) {}
         }
       }
+      refreshCoachLiveCanvases();
     } else if (sec === 'roster') {
       const rosterEl = elements.squadOverview || (typeof document !== 'undefined' ? document.getElementById('coach-squad-overview') : null);
       highlightCoachSectionElement(rosterEl);
@@ -5146,16 +5932,47 @@
     );
   }
 
+  function isLiveStageSplitContainer(container, groupId) {
+    return Boolean(
+      (container && container.id === 'coach-focal-telemetry-split') ||
+      groupId === 'coach-live-stage-split'
+    );
+  }
+
+  function syncStageSplitGridColumns(containerArg) {
+    const splitEl = containerArg || elements.focalTelemetrySplit || (typeof document !== 'undefined' ? document.getElementById('coach-focal-telemetry-split') : null);
+    if (!splitEl || !splitEl.style) return;
+    const winW = typeof window !== 'undefined' ? (window.innerWidth || 0) : 0;
+    if (winW > 0 && winW < 960) {
+      splitEl.style.gridTemplateColumns = '';
+      return;
+    }
+    const ordered = getDirectMovablePills(splitEl);
+    if (ordered.length >= 2) {
+      const firstId = ordered[0].id || (typeof ordered[0].getAttribute === 'function' ? ordered[0].getAttribute('data-pill-id') : '');
+      if (firstId === 'coach-velgraph-card' || firstId === 'coach-stage-velgraph') {
+        splitEl.style.gridTemplateColumns = 'minmax(0, 72%) minmax(170px, 28%)';
+        return;
+      }
+    }
+    splitEl.style.gridTemplateColumns = '';
+  }
+
   /** Adapts #coach-live-panel desktop grid track widths to the reordered column cards. */
   function syncLivePanelGridColumns(containerArg) {
     const panel = containerArg || elements.panelLive || (typeof document !== 'undefined' ? document.getElementById('coach-live-panel') : null);
     if (!panel || !panel.style) return;
 
     const winW = typeof window !== 'undefined' ? (window.innerWidth || 0) : 0;
-    if (winW < 1150) {
-      panel.style.gridTemplateColumns = '';
-      return;
-    }
+    const viewCoachEl = elements.viewCoach || (typeof document !== 'undefined' ? document.getElementById('view-coach') : null);
+    const subview = (viewCoachEl && typeof viewCoachEl.getAttribute === 'function')
+      ? (viewCoachEl.getAttribute('data-coach-subview') || '')
+      : '';
+    const isRealPanel = Boolean(
+      !containerArg ||
+      containerArg === elements.panelLive ||
+      (typeof document !== 'undefined' && containerArg === document.getElementById('coach-live-panel'))
+    );
 
     const orderedChildren = panel.children ? Array.from(panel.children) : getDirectMovablePills(panel);
     const columnIds = [];
@@ -5174,6 +5991,30 @@
         columnIds.push('feedback-console');
       }
     });
+
+    if (isRealPanel && subview === 'live') {
+      if (winW > 0 && winW < 960) {
+        panel.style.gridTemplateColumns = '';
+        return;
+      }
+      const liveTwoCols = columnIds.filter(id => id === 'active-set-card' || id === 'squad-overview');
+      if (liveTwoCols.length === 2 && liveTwoCols[0] === 'squad-overview') {
+        panel.style.gridTemplateColumns = 'var(--coach-squad-bar-w, clamp(206px, 19vw, 256px)) minmax(0, 1fr)';
+      } else {
+        panel.style.gridTemplateColumns = '';
+      }
+      return;
+    }
+
+    if (isRealPanel && subview && subview !== 'live') {
+      panel.style.gridTemplateColumns = '';
+      return;
+    }
+
+    if (winW < 1150) {
+      panel.style.gridTemplateColumns = '';
+      return;
+    }
 
     if (columnIds.length !== 3) {
       panel.style.gridTemplateColumns = '';
@@ -5253,7 +6094,7 @@
     if (typeof document === 'undefined' || typeof document.querySelectorAll !== 'function') return;
     const rawContainers = Array.from(
       document.querySelectorAll(
-        '#coach-live-panel, #coach-athlete-history-panel, #coach-preparation-panel, #view-coach [data-pill-group], .coach-squad-stats, .coach-history-bento-quad, .coach-bento-grid'
+        '#coach-live-panel, #coach-live-top-strip, #coach-focal-telemetry-split, #coach-athlete-history-panel, #coach-preparation-panel, #view-coach [data-pill-group], .coach-squad-stats, .coach-history-bento-quad, .coach-bento-grid'
       )
     );
     const uniqueContainers = Array.from(new Set(rawContainers)).filter((el) => {
@@ -5390,6 +6231,10 @@
             saveGroupPillOrder(container, groupId);
             if (isLiveBigPillContainer(container, groupId)) {
               syncLivePanelGridColumns(container);
+              refreshCoachLiveCanvases(true);
+            } else if (isLiveStageSplitContainer(container, groupId)) {
+              syncStageSplitGridColumns(container);
+              refreshCoachLiveCanvases(true);
             }
           }
         });
@@ -5428,6 +6273,10 @@
             saveGroupPillOrder(container, groupId);
             if (isLiveBigPillContainer(container, groupId)) {
               syncLivePanelGridColumns(container);
+              refreshCoachLiveCanvases(true);
+            } else if (isLiveStageSplitContainer(container, groupId)) {
+              syncStageSplitGridColumns(container);
+              refreshCoachLiveCanvases(true);
             }
             if (typeof pill.focus === 'function') pill.focus();
           } else if (isNext && idx < ordered.length - 1) {
@@ -5435,6 +6284,10 @@
             saveGroupPillOrder(container, groupId);
             if (isLiveBigPillContainer(container, groupId)) {
               syncLivePanelGridColumns(container);
+              refreshCoachLiveCanvases(true);
+            } else if (isLiveStageSplitContainer(container, groupId)) {
+              syncStageSplitGridColumns(container);
+              refreshCoachLiveCanvases(true);
             }
             if (typeof pill.focus === 'function') pill.focus();
           }
@@ -5446,6 +6299,8 @@
       applyGroupPillOrder(container, groupId, savedMap);
       if (isLiveBigPillContainer(container, groupId)) {
         syncLivePanelGridColumns(container);
+      } else if (isLiveStageSplitContainer(container, groupId)) {
+        syncStageSplitGridColumns(container);
       }
     });
   }
@@ -6729,6 +7584,10 @@
     isWorkoutGoldenPr,
     initMovableCoachPills,
     syncLivePanelGridColumns,
+    syncStageSplitGridColumns,
+    fitCoachLiveViewport,
+    syncCoachCanvasDpr,
+    refreshCoachLiveCanvases,
     startLiveRestTicker: startRestTicker,
     switchMode,
     switchCoachPanel,
@@ -6762,6 +7621,7 @@
     classifyBryanMannZone,
     sendCoachPrescription,
     renderCoachBarPathCanvas,
+    renderCoachVelocityChangeGraph,
     playCoachReplay,
     pauseCoachReplay,
     toggleCoachReplay,

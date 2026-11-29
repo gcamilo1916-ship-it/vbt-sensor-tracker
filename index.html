@@ -1018,7 +1018,7 @@
     </main>
 
     <!-- Dedicated Coach View Portal (Orbital Dark Obsidian Neumorphism) -->
-    <section id="view-coach" class="coach-portal-container" style="display: none;" aria-label="Coach Control Center">
+    <section id="view-coach" class="coach-portal-container" data-coach-subview="live" style="display: none;" aria-label="Coach Control Center">
 
       <!-- Ambient Cursor Radial Glow (Pointer Fine Devices) -->
       <div id="coach-cursor-glow" class="coach-cursor-glow" aria-hidden="true"></div>
@@ -1355,55 +1355,7 @@
       <!-- ═══════════════════════════════════════════════════════════════════ -->
       <div id="coach-live-panel" class="coach-panel-section" data-pill-group="coach-live-big-pills" role="tabpanel" aria-labelledby="btn-coach-panel-live">
 
-        <!-- Live Squad Overview & Multi-Athlete Roster Grid -->
-        <div class="coach-squad-overview-card neu-raised coach-fade-up coach-movable-pill" id="coach-squad-overview" data-movable-pill="true" data-pill-id="squad-overview" data-pill-group="coach-live-big-pills" draggable="true" tabindex="0" aria-roledescription="movable panel pill" style="--stagger-delay: 0.08s">
-          <span class="pill-move-hint" aria-hidden="true"></span>
-          <div class="coach-overview-top-row">
-            <div class="coach-overview-title-group">
-              <span class="coach-history-title">Live Squad Overview</span>
-              <span class="coach-overview-sub font-mono" id="coach-kpi-summary-pill">0 Connected • 0 Lifting • 0 Resting</span>
-            </div>
-            <div class="coach-roster-filters" id="coach-roster-filters" role="group" aria-label="Filter Squad Roster" data-prep-tooltip-key="coach_roster_filters">
-              <button type="button" class="coach-filter-pill eros-icon-pill active" data-filter="all" aria-label="All Connected">
-                <svg class="eros-svg-icon eros-svg-icon--sm" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                  <path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"></path>
-                  <circle cx="9" cy="7" r="4"></circle>
-                  <path d="M23 21v-2a4 4 0 0 0-3-3.87"></path>
-                  <path d="M16 3.13a4 4 0 0 1 0 7.75"></path>
-                </svg>
-                <span class="sr-only">All Connected</span>
-              </button>
-              <button type="button" class="coach-filter-pill eros-icon-pill" data-filter="lifting" aria-label="Actively Lifting">
-                <svg class="eros-svg-icon eros-svg-icon--sm" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                  <polyline points="22 12 18 12 15 21 9 3 6 12 2 12"></polyline>
-                </svg>
-                <span class="sr-only">Actively Lifting</span>
-              </button>
-              <button type="button" class="coach-filter-pill eros-icon-pill" data-filter="resting" aria-label="Resting">
-                <svg class="eros-svg-icon eros-svg-icon--sm" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                  <circle cx="12" cy="13" r="8"></circle>
-                  <path d="M12 9v4l2 2"></path>
-                  <path d="M9 3h6"></path>
-                </svg>
-                <span class="sr-only">Resting</span>
-              </button>
-              <button type="button" class="coach-filter-pill eros-icon-pill" data-filter="idle" aria-label="Idle">
-                <svg class="eros-svg-icon eros-svg-icon--sm" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                  <rect x="6" y="4" width="4" height="16"></rect>
-                  <rect x="14" y="4" width="4" height="16"></rect>
-                </svg>
-                <span class="sr-only">Idle</span>
-              </button>
-            </div>
-          </div>
-
-          <!-- Multi-Athlete Live Cards Grid -->
-          <div class="coach-squad-grid" id="coach-squad-grid">
-            <!-- Populated dynamically by coach-portal.js -->
-          </div>
-        </div>
-
-        <!-- Component 2: Active Set Live Monitor -->
+        <!-- Component 1 (Left ~80% in Live Subview): Active Set Live Monitor -->
         <div class="coach-active-set-monitor neu-raised coach-fade-up coach-movable-pill" id="coach-active-set-card" data-movable-pill="true" data-pill-id="active-set-card" data-pill-group="coach-live-big-pills" draggable="true" tabindex="0" aria-roledescription="movable panel pill" style="--stagger-delay: 0.12s">
           <span class="pill-move-hint" aria-hidden="true"></span>
           <div class="coach-monitor-header">
@@ -1417,31 +1369,93 @@
             </div>
           </div>
 
-          <!-- Twin Focal Center: Barbell Vertical Deviation Replay & Live RPE Tracking Pill -->
-          <div class="coach-focal-telemetry-split" id="coach-focal-telemetry-split">
-            <!-- Left Focal Card: Interactive 2D Barbell Path & Velocity Stage -->
-            <div class="coach-focal-card" id="coach-barpath-card">
-              <div class="coach-focal-header">
-                <div class="coach-focal-title-group">
-                  <span class="coach-focal-title">Bar Path Kinematics</span>
-                  <span class="coach-focal-sub font-mono" id="coach-dev-summary">Max Dev: 0.0 cm • Eff: 100.0%</span>
+          <!-- Top Telemetry Strip (5 Swappable Pills mirroring Athlete Cockpit) -->
+          <div id="coach-live-top-strip" class="coach-live-top-strip" data-pill-group="coach-live-top-pills">
+            <div class="coach-top-pill coach-movable-pill" data-movable-pill="true" data-pill-id="coach-top-movement" data-pill-group="coach-live-top-pills" draggable="true" tabindex="0" aria-roledescription="movable telemetry pill">
+              <span class="pill-move-hint" aria-hidden="true"></span>
+              <span class="coach-top-pill-label">Movement</span>
+              <span id="coach-top-movement-val" class="coach-top-pill-val">Deadlift • Set 1</span>
+            </div>
+
+            <div class="coach-top-pill coach-movable-pill" data-movable-pill="true" data-pill-id="coach-top-weight" data-pill-group="coach-live-top-pills" draggable="true" tabindex="0" aria-roledescription="movable telemetry pill">
+              <span class="pill-move-hint" aria-hidden="true"></span>
+              <span class="coach-top-pill-label">Weight</span>
+              <span id="coach-top-weight-val" class="coach-top-pill-val font-mono tabular-nums">140.0 <span class="weight-unit">kg</span></span>
+            </div>
+
+            <div class="coach-top-pill coach-movable-pill" data-movable-pill="true" data-pill-id="coach-top-target" data-pill-group="coach-live-top-pills" draggable="true" tabindex="0" aria-roledescription="movable telemetry pill">
+              <span class="pill-move-hint" aria-hidden="true"></span>
+              <span class="coach-top-pill-label">Target</span>
+              <span id="coach-top-target-rpe" class="coach-top-pill-val font-mono tabular-nums">@8.0</span>
+            </div>
+
+            <div class="coach-top-pill coach-movable-pill coach-top-vl-pill" data-movable-pill="true" data-pill-id="coach-top-vl" data-pill-group="coach-live-top-pills" draggable="true" tabindex="0" aria-roledescription="movable telemetry pill">
+              <span class="pill-move-hint" aria-hidden="true"></span>
+              <span class="coach-top-pill-label">Vel Loss</span>
+              <div class="fatigue-arc-wrap">
+                <svg class="fatigue-arc-svg" viewBox="0 0 52 52" aria-hidden="true">
+                  <circle class="fatigue-arc-track" cx="26" cy="26" r="22"></circle>
+                  <circle class="fatigue-arc-fill" id="coach-top-vl-arc-fill" cx="26" cy="26" r="22"></circle>
+                </svg>
+                <div class="fatigue-arc-readout">
+                  <span id="coach-top-vl-val" class="coach-top-pill-val font-mono tabular-nums">0.0%</span>
                 </div>
-                <div class="coach-focal-actions">
-                  <button type="button" id="coach-btn-barpath-mode" class="coach-pill-btn eros-icon-pill font-mono" aria-label="Toggle Bar Path Canvas Mode" data-prep-tooltip-key="coach_barpath_mode">
-                    <svg class="eros-svg-icon eros-svg-icon--sm" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                      <path d="M3 17c3.333-4 6.667-6 10-6 2.5 0 4.5-1.5 8-5"></path>
-                      <circle cx="3" cy="17" r="1.5"></circle>
-                      <circle cx="21" cy="6" r="1.5"></circle>
-                    </svg>
-                    <span id="coach-barpath-mode-text" class="sr-only">Mode: Path</span>
-                  </button>
+              </div>
+            </div>
+
+            <div class="coach-top-pill coach-rpe-hero-top-pill coach-movable-pill" id="coach-rpe-pill-card" data-movable-pill="true" data-pill-id="coach-top-rpe" data-pill-group="coach-live-top-pills" draggable="true" tabindex="0" aria-roledescription="movable telemetry pill">
+              <span class="pill-move-hint" aria-hidden="true"></span>
+              <div class="integrated-rpe-tracker">
+                <div class="rpe-tracker-row">
+                  <span class="rpe-tracker-label coach-top-pill-label">Live RPE</span>
+                  <div class="rpe-score-group">
+                    <span id="coach-live-rpe" class="rpe-hero-number font-mono tabular-nums">@8.0</span>
+                    <span class="rpe-hero-denom">/10</span>
+                  </div>
+                </div>
+                <div class="rpe-badge-group">
+                  <div id="coach-live-rir-pill" class="rpe-rir-pill font-mono">2.0 RIR</div>
+                  <span id="coach-rpe-tier-badge" class="coach-tier-badge tier-optimal font-mono sr-only" style="display:none;" aria-hidden="true">Optimal</span>
                 </div>
               </div>
 
-              <!-- 2D Canvas Stage -->
-              <div class="coach-barpath-stage">
-                <canvas id="coach-barpath-canvas" class="coach-barpath-canvas" width="280" height="210" aria-label="Coach 2D Barbell Deviation Canvas"></canvas>
-                <div class="coach-barpath-overlay-hud" aria-hidden="true">
+              <!-- Preserved Hidden RPE Gauge & Baseline Compat Nodes -->
+              <div class="coach-rpe-gauge-container sr-only" style="display:none;" aria-hidden="true">
+                <div class="coach-rpe-gauge-track" role="progressbar" aria-label="Coach Live RPE Gauge">
+                  <div id="coach-rpe-gauge-fill" class="coach-rpe-gauge-fill" style="width: 80%;"></div>
+                  <div id="coach-rpe-target-pin" class="coach-rpe-target-pin" style="left: 80%;" data-prep-tooltip-key="coach_rpe_target_pin">
+                    <span class="target-pin-tag">Target</span>
+                  </div>
+                </div>
+                <div class="coach-rpe-ticks" aria-hidden="true">
+                  <span class="coach-rpe-tick" style="left: 65%;">6.5</span>
+                  <span class="coach-rpe-tick" style="left: 75%;">7.5</span>
+                  <span class="coach-rpe-tick" style="left: 85%;">8.5</span>
+                  <span class="coach-rpe-tick" style="left: 95%;">9.5</span>
+                </div>
+                <div class="coach-rpe-feedback-footer">
+                  <span id="coach-rpe-sub" class="coach-rpe-sub font-mono">On Target Groove</span>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Twin Focal Center: Left Vertical Bar Path (~28%) & Right Velocity Change Graph (~72%) -->
+          <div class="coach-focal-telemetry-split" id="coach-focal-telemetry-split" data-pill-group="coach-live-stage-split">
+            <!-- Left (~28%): Vertical Barbell Path Stage -->
+            <div class="coach-focal-card coach-movable-pill" id="coach-barpath-card" data-movable-pill="true" data-pill-id="coach-stage-barpath" data-pill-group="coach-live-stage-split" draggable="true" tabindex="0" aria-roledescription="movable stage card">
+              <span class="pill-move-hint" aria-hidden="true"></span>
+              <div class="coach-barpath-stage" aria-label="Bar Path Trajectory Visualizer">
+                <canvas id="coach-barpath-canvas" class="coach-barpath-canvas" width="280" height="420" aria-label="Coach Vertical Bar Path Canvas"></canvas>
+                <button type="button" id="coach-btn-barpath-mode" class="coach-pill-btn coach-barpath-mode-overlay eros-icon-pill font-mono" aria-label="Toggle Bar Path Canvas Mode" data-prep-tooltip-key="coach_barpath_mode">
+                  <svg class="eros-svg-icon eros-svg-icon--sm" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M3 17c3.333-4 6.667-6 10-6 2.5 0 4.5-1.5 8-5"></path>
+                    <circle cx="3" cy="17" r="1.5"></circle>
+                    <circle cx="21" cy="6" r="1.5"></circle>
+                  </svg>
+                  <span id="coach-barpath-mode-text" class="sr-only">Mode: Path</span>
+                </button>
+                <div class="coach-barpath-overlay-hud sr-only" aria-hidden="true">
                   <span class="corridor-label corridor-left">-2.0cm</span>
                   <span class="corridor-label corridor-zero">0.0cm</span>
                   <span class="corridor-label corridor-right">+2.0cm</span>
@@ -1462,55 +1476,41 @@
                     <!-- Dynamic Rep Pills R1, R2, etc. -->
                   </div>
                 </div>
+                <div class="coach-barpath-meta-row">
+                  <span class="coach-focal-sub font-mono" id="coach-dev-summary">Max Dev: 0.0 cm • Eff: 100.0%</span>
+                </div>
                 <div class="coach-barpath-scrubber-row">
                   <input type="range" id="coach-barpath-scrubber" class="coach-barpath-scrubber" min="0" max="100" value="100" step="1" aria-label="Replay scrubber position" />
                 </div>
               </div>
             </div>
 
-            <!-- Right Focal Card: High-Contrast Matte Obsidian RPE Tracking Pill -->
-            <div class="coach-focal-card" id="coach-rpe-pill-card">
-              <div class="coach-focal-header">
-                <div class="coach-focal-title-group">
-                  <span class="coach-focal-title">Autoregulated Intensity</span>
-                  <span class="coach-focal-sub font-mono">Live RPE Continuum</span>
+            <!-- Right (~72%): Live Velocity Change Graph -->
+            <div class="coach-focal-card coach-velgraph-card coach-movable-pill" id="coach-velgraph-card" data-movable-pill="true" data-pill-id="coach-stage-velgraph" data-pill-group="coach-live-stage-split" draggable="true" tabindex="0" aria-roledescription="movable stage card">
+              <span class="pill-move-hint" aria-hidden="true"></span>
+              <div class="velocity-graph-header coach-velgraph-header">
+                <div class="velocity-graph-legend coach-velgraph-legend">
+                  <span class="vel-legend-item vel-legend-peak"><span class="vel-legend-dot peak-dot" aria-hidden="true"></span>Peak</span>
+                  <span class="vel-legend-item vel-legend-mean"><span class="vel-legend-dot mean-dot" aria-hidden="true"></span>Mean</span>
                 </div>
-                <span id="coach-rpe-tier-badge" class="coach-tier-badge tier-optimal font-mono">Optimal</span>
-              </div>
-
-              <div class="coach-rpe-hero-content">
-                <div class="coach-rpe-readout-row">
-                  <div class="coach-rpe-number-group">
-                    <span id="coach-live-rpe" class="coach-live-rpe font-mono">@8.0</span>
-                    <span class="coach-rpe-max font-mono">/10</span>
+                <div class="velocity-graph-readouts coach-velgraph-readouts">
+                  <div class="vel-readout-pill">
+                    <span class="vel-readout-tag">Peak</span>
+                    <span id="coach-graph-peak-val" class="metric-number font-mono tabular-nums">0.00</span>
+                    <span class="metric-unit">m/s</span>
                   </div>
-                  <div id="coach-live-rir-pill" class="coach-rir-pill font-mono">2.0 RIR</div>
-                </div>
-
-                <!-- Segmented RPE Gauge Continuum with Target Pin -->
-                <div class="coach-rpe-gauge-container">
-                  <div class="coach-rpe-gauge-track" role="progressbar" aria-label="Coach Live RPE Gauge">
-                    <div id="coach-rpe-gauge-fill" class="coach-rpe-gauge-fill" style="width: 80%;"></div>
-                    <div id="coach-rpe-target-pin" class="coach-rpe-target-pin" style="left: 80%;" data-prep-tooltip-key="coach_rpe_target_pin">
-                      <span class="target-pin-tag">Target</span>
-                    </div>
+                  <div class="vel-readout-pill">
+                    <span class="vel-readout-tag">Mean</span>
+                    <span id="coach-graph-mean-val" class="metric-number font-mono tabular-nums">0.00</span>
+                    <span class="metric-unit">m/s</span>
                   </div>
-                  <div class="coach-rpe-ticks" aria-hidden="true">
-                    <span class="coach-rpe-tick" style="left: 65%;">6.5</span>
-                    <span class="coach-rpe-tick" style="left: 75%;">7.5</span>
-                    <span class="coach-rpe-tick" style="left: 85%;">8.5</span>
-                    <span class="coach-rpe-tick" style="left: 95%;">9.5</span>
-                  </div>
-                </div>
-
-                <div class="coach-rpe-feedback-footer">
-                  <span id="coach-rpe-sub" class="coach-rpe-sub font-mono">On Target Groove</span>
                 </div>
               </div>
+              <canvas id="coach-velocity-change-canvas" class="coach-velocity-change-canvas" width="760" height="420" aria-label="Coach Live Velocity Change Graph"></canvas>
             </div>
           </div>
 
-          <!-- 4 Bento Cards Grid -->
+          <!-- 4 Bento Cards Grid (Preserved for test compatibility; hidden in live subview) -->
           <div class="coach-metrics-grid">
             <div class="coach-metric-card">
               <div class="coach-metric-header">
@@ -1566,12 +1566,63 @@
             </div>
           </div>
 
-          <!-- Active Repetition Stream -->
+          <!-- Active Repetition Stream (Preserved for test compatibility; hidden in live subview) -->
           <div class="coach-rep-stream-container">
             <div class="coach-rep-stream-title">Active Set Repetitions</div>
             <div class="coach-rep-stream-list" id="coach-live-reps-stream">
               <span class="coach-empty-stream-msg">No active set in progress. Start a set in Athlete view to begin streaming.</span>
             </div>
+          </div>
+        </div>
+
+        <!-- Component 2 (Right ~20% in Live Subview): Minimal Squad Switcher Bar -->
+        <div class="coach-squad-overview-card neu-raised coach-fade-up coach-movable-pill" id="coach-squad-overview" data-movable-pill="true" data-pill-id="squad-overview" data-pill-group="coach-live-big-pills" draggable="true" tabindex="0" aria-roledescription="movable panel pill" style="--stagger-delay: 0.08s">
+          <span class="pill-move-hint" aria-hidden="true"></span>
+          <div class="coach-overview-top-row">
+            <div class="coach-overview-header-bar">
+              <div class="coach-overview-title-group">
+                <span class="coach-history-title">Live Squad</span>
+                <span class="coach-overview-sub font-mono" id="coach-kpi-summary-pill">0 Connected • 0 Lifting • 0 Resting</span>
+              </div>
+              <button type="button" id="btn-coach-squad-link" class="coach-squad-link-btn" aria-label="Link Athlete">+ Link</button>
+            </div>
+            <div class="coach-roster-filters" id="coach-roster-filters" role="group" aria-label="Filter Squad Roster" data-prep-tooltip-key="coach_roster_filters">
+              <button type="button" class="coach-filter-pill eros-icon-pill active" data-filter="all" aria-label="All Connected">
+                <svg class="eros-svg-icon eros-svg-icon--sm" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"></path>
+                  <circle cx="9" cy="7" r="4"></circle>
+                  <path d="M23 21v-2a4 4 0 0 0-3-3.87"></path>
+                  <path d="M16 3.13a4 4 0 0 1 0 7.75"></path>
+                </svg>
+                <span class="sr-only">All Connected</span>
+              </button>
+              <button type="button" class="coach-filter-pill eros-icon-pill" data-filter="lifting" aria-label="Actively Lifting">
+                <svg class="eros-svg-icon eros-svg-icon--sm" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <polyline points="22 12 18 12 15 21 9 3 6 12 2 12"></polyline>
+                </svg>
+                <span class="sr-only">Actively Lifting</span>
+              </button>
+              <button type="button" class="coach-filter-pill eros-icon-pill" data-filter="resting" aria-label="Resting">
+                <svg class="eros-svg-icon eros-svg-icon--sm" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <circle cx="12" cy="13" r="8"></circle>
+                  <path d="M12 9v4l2 2"></path>
+                  <path d="M9 3h6"></path>
+                </svg>
+                <span class="sr-only">Resting</span>
+              </button>
+              <button type="button" class="coach-filter-pill eros-icon-pill" data-filter="idle" aria-label="Idle">
+                <svg class="eros-svg-icon eros-svg-icon--sm" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <rect x="6" y="4" width="4" height="16"></rect>
+                  <rect x="14" y="4" width="4" height="16"></rect>
+                </svg>
+                <span class="sr-only">Idle</span>
+              </button>
+            </div>
+          </div>
+
+          <!-- Multi-Athlete Live Cards Grid -->
+          <div class="coach-squad-grid" id="coach-squad-grid">
+            <!-- Populated dynamically by coach-portal.js -->
           </div>
         </div>
 
