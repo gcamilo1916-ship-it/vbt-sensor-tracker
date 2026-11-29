@@ -1102,7 +1102,7 @@ runTest('5.7 Typography & Mixed-Case Guardrail: Helvetica Neue across app, zero 
   assert.ok(/--coach-font-sans:\s*'Helvetica Neue'/.test(coachCssSrc), 'coach.css --coach-font-sans must start with Helvetica Neue');
 
   const ctxFonts = appJsSrc.match(/\b[A-Za-z_]*[cC]tx\.font\s*=\s*[\s\S]*?;/g) || [];
-  assert.ok(ctxFonts.length >= 7, `Expected at least 7 ctx.font declarations in app.js, found ${ctxFonts.length}`);
+  assert.ok(ctxFonts.length >= 5, `Expected at least 5 ctx.font declarations in app.js, found ${ctxFonts.length}`);
   for (const decl of ctxFonts) {
     assert.ok(decl.includes('Helvetica Neue'), `Canvas ctx.font must use Helvetica Neue: ${decl}`);
   }

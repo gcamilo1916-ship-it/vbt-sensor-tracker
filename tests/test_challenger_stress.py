@@ -584,45 +584,53 @@ class TestChallengerAdversarialStress(unittest.TestCase):
                 await new Promise(r => setTimeout(r, 20));
                 const openedWithArrowDown = wrapper.classList.contains('open');
 
-                // 5. Boundary cyclic wrap-around navigation
-                // Focus option 0 (Deadlift)
-                options[0].focus();
-                
-                // Down to option 1 (Squat)
-                fireKey(options[0], 'ArrowDown');
-                const focusedAfterDown1 = document.activeElement === options[1];
+                // 5. Boundary cyclic wrap-around navigation across visible options in active family tab
+                const visibleOpts = () => Array.from(wrapper.querySelectorAll('.custom-option')).filter(o => !o.hidden && window.getComputedStyle(o).display !== 'none');
+                const dlOpts = visibleOpts();
+                dlOpts[0].focus();
 
-                // Down to option 2 (Bench)
-                fireKey(options[1], 'ArrowDown');
-                const focusedAfterDown2 = document.activeElement === options[2];
+                // Down to option 1 in active family tab
+                fireKey(dlOpts[0], 'ArrowDown');
+                const focusedAfterDown1 = document.activeElement === dlOpts[1];
 
-                // Down from option 2 -> cyclic wrap to option 0 (Deadlift)
-                fireKey(options[2], 'ArrowDown');
-                const cyclicWrappedToTop = document.activeElement === options[0];
+                // Down to option 2 in active family tab
+                fireKey(dlOpts[1], 'ArrowDown');
+                const focusedAfterDown2 = document.activeElement === dlOpts[2];
 
-                // Up from option 0 -> cyclic wrap to option 2 (Bench)
-                fireKey(options[0], 'ArrowUp');
-                const cyclicWrappedToBottom = document.activeElement === options[2];
+                // Down from last visible option -> cyclic wrap to visible opt[0]
+                const lastDlOpt = dlOpts[dlOpts.length - 1];
+                lastDlOpt.focus();
+                fireKey(lastDlOpt, 'ArrowDown');
+                const cyclicWrappedToTop = document.activeElement === dlOpts[0];
+
+                // Up from visible opt[0] -> cyclic wrap to last visible option
+                fireKey(dlOpts[0], 'ArrowUp');
+                const cyclicWrappedToBottom = document.activeElement === lastDlOpt;
 
                 // 6. Home and End key navigation
-                fireKey(options[2], 'Home');
-                const homeKeyFocus = document.activeElement === options[0];
+                fireKey(dlOpts[1], 'Home');
+                const homeKeyFocus = document.activeElement === dlOpts[0];
 
-                fireKey(options[0], 'End');
-                const endKeyFocus = document.activeElement === options[2];
+                fireKey(dlOpts[0], 'End');
+                const endKeyFocus = document.activeElement === lastDlOpt;
 
-                // 7. Select via Enter on focused option (Bench)
-                fireKey(options[2], 'Enter');
+                // 7. Switch to Bench tab and select Main Bench via Enter
+                wrapper.querySelector('.lift-family-tab[data-family="Bench"]').click();
+                const benchMainOpt = wrapper.querySelector('.custom-option[data-is-main="true"][data-value="Bench"]');
+                benchMainOpt.focus();
+                fireKey(benchMainOpt, 'Enter');
                 const closedAfterEnter = !wrapper.classList.contains('open');
-                const selectedAfterEnter = options[2].classList.contains('selected');
+                const selectedAfterEnter = benchMainOpt.classList.contains('selected');
                 const bodyClassAfterEnter = document.body.className;
 
-                // 8. Re-open and select via Space key on option 1 (Squat)
+                // 8. Re-open, switch to Squat tab, and select Main Squat via Space key
                 fireKey(trigger, ' ');
-                options[1].focus();
-                fireKey(options[1], ' ');
+                wrapper.querySelector('.lift-family-tab[data-family="Squat"]').click();
+                const squatMainOpt = wrapper.querySelector('.custom-option[data-is-main="true"][data-value="Squat"]');
+                squatMainOpt.focus();
+                fireKey(squatMainOpt, ' ');
                 const closedAfterSpace = !wrapper.classList.contains('open');
-                const selectedAfterSpace = options[1].classList.contains('selected');
+                const selectedAfterSpace = squatMainOpt.classList.contains('selected');
                 const bodyClassAfterSpace = document.body.className;
 
                 return {

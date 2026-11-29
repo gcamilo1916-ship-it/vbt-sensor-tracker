@@ -64,7 +64,7 @@
         </div>
 
         <div class="header-actions">
-          <div class="header-rest-ticker font-mono" id="header-rest-ticker" style="display: none;" aria-label="Inter-Set Rest Timer" data-prep-tooltip-key="header_rest_ticker">
+          <div class="header-rest-ticker font-mono" id="header-rest-ticker" style="display: none;" hidden aria-hidden="true" aria-label="Inter-Set Rest Timer" data-prep-tooltip-key="header_rest_ticker">
             <svg class="eros-svg-icon eros-svg-icon--sm" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <circle cx="12" cy="13" r="8"></circle>
               <path d="M12 9v4l2 2"></path>
@@ -93,7 +93,7 @@
           </div>
           <div class="session-clocks-row">
             <div class="session-timer font-mono" id="session-timer-display">00:00:00</div>
-            <div class="session-rest-clock font-mono" id="session-rest-clock" aria-label="Inter-Set Rest Clock" style="display: none;">00:00</div>
+            <div class="session-rest-clock font-mono" id="session-rest-clock" aria-label="Inter-Set Rest Clock" style="display: none;" hidden aria-hidden="true">00:00</div>
           </div>
         </div>
         <div class="session-actions-group">
@@ -158,31 +158,35 @@
             <div class="custom-select-wrapper" id="lift-select-wrapper" data-prep-tooltip-key="live_lift_select">
               <div class="custom-select-trigger glass-pill" tabindex="0" role="combobox" aria-haspopup="listbox" aria-expanded="false" aria-controls="lift-select-options" aria-label="Select Exercise Lift">
                 <span class="select-label-wrap">
-                  <svg class="eros-svg-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                    <path d="M6.5 6.5v11"></path>
-                    <path d="M17.5 6.5v11"></path>
-                    <path d="M3 9v6"></path>
-                    <path d="M21 9v6"></path>
-                    <line x1="6.5" y1="12" x2="17.5" y2="12"></line>
-                  </svg>
+                  <span class="control-mini-label">Movement</span>
                   <span class="select-prefix sr-only">Lift:</span>
-                  <span id="selected-lift-code" class="select-code font-mono" aria-hidden="true">DL</span>
+                  <span id="selected-lift-code" class="select-code font-mono sr-only" aria-hidden="true" style="display: none;">DL</span>
                   <span id="selected-lift-text" class="select-value">Deadlift</span>
                 </span>
                 <span class="select-chevron" aria-hidden="true">▾</span>
               </div>
               <div class="custom-select-options glass-dropdown" id="lift-select-options" role="listbox" aria-label="Exercise Lifts">
-                <div class="custom-option selected" data-value="Deadlift" data-code="DL" data-cmd="CMD:SL:DL" role="option" aria-selected="true" tabindex="0">
-                  <span class="option-dot dl-dot" aria-hidden="true"></span>
-                  <span class="option-name">Deadlift</span>
+                <div class="lift-family-tabs" role="tablist" aria-label="Movement Families">
+                  <button type="button" class="lift-family-tab" data-family="Squat" role="tab" aria-selected="false">Squat</button>
+                  <button type="button" class="lift-family-tab" data-family="Bench" role="tab" aria-selected="false">Bench</button>
+                  <button type="button" class="lift-family-tab active" data-family="Deadlift" role="tab" aria-selected="true">Deadlift</button>
                 </div>
-                <div class="custom-option" data-value="Squat" data-code="SQ" data-cmd="CMD:SL:SQ" role="option" aria-selected="false" tabindex="-1">
-                  <span class="option-dot sq-dot" aria-hidden="true"></span>
-                  <span class="option-name">Squat</span>
-                </div>
-                <div class="custom-option" data-value="Bench" data-code="BP" data-cmd="CMD:SL:BP" role="option" aria-selected="false" tabindex="-1">
-                  <span class="option-dot bp-dot" aria-hidden="true"></span>
-                  <span class="option-name">Bench Press</span>
+                <div class="lift-family-options-list" id="lift-family-options-list">
+                  <div class="custom-option selected" data-value="Deadlift" data-family="Deadlift" data-short-name="Deadlift" data-code="DL" data-cmd="CMD:SL:DL" role="option" aria-selected="true" tabindex="0">
+                    <span class="option-dot dl-dot" aria-hidden="true"></span>
+                    <span class="option-name">Deadlift</span>
+                    <span class="option-tag">Main</span>
+                  </div>
+                  <div class="custom-option" data-value="Squat" data-family="Squat" data-short-name="Squat" data-code="SQ" data-cmd="CMD:SL:SQ" role="option" aria-selected="false" tabindex="-1">
+                    <span class="option-dot sq-dot" aria-hidden="true"></span>
+                    <span class="option-name">Squat</span>
+                    <span class="option-tag">Main</span>
+                  </div>
+                  <div class="custom-option" data-value="Bench" data-family="Bench" data-short-name="Bench" data-code="BP" data-cmd="CMD:SL:BP" role="option" aria-selected="false" tabindex="-1">
+                    <span class="option-dot bp-dot" aria-hidden="true"></span>
+                    <span class="option-name">Bench</span>
+                    <span class="option-tag">Main</span>
+                  </div>
                 </div>
               </div>
             </div>
@@ -274,7 +278,7 @@
                 </div>
                 <div class="rpe-badge-group">
                   <span class="rpe-rir-pill font-mono" id="live-rir-pill">RIR: 10.0</span>
-                  <span class="rpe-tier-badge" id="rpe-tier-badge">Warmup</span>
+                  <span class="rpe-tier-badge" style="display: none;" hidden aria-hidden="true" id="rpe-tier-badge">Warmup</span>
                 </div>
               </div>
 
@@ -408,7 +412,7 @@
               <span>Next</span>
             </button>
           </div>
-          <div class="summary-rest-countdown font-mono" id="summary-rest-countdown">
+          <div class="summary-rest-countdown font-mono" id="summary-rest-countdown" style="display: none;" hidden aria-hidden="true">
             <svg class="eros-svg-icon eros-svg-icon--sm" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <circle cx="12" cy="13" r="8"></circle>
               <path d="M12 9v4l2 2"></path>
@@ -2467,6 +2471,11 @@
         <span class="sr-only">Complete Set</span>
         <span aria-hidden="true">Stop Set</span>
       </button>
+      <div id="floating-set-timer-pill" class="floating-set-timer-pill is-rest-mode font-mono tabular-nums" role="timer" aria-live="off" aria-label="Set and Rest Timer">
+        <span class="floating-timer-dot" aria-hidden="true"></span>
+        <span id="floating-set-timer-label" class="floating-timer-label">Rest</span>
+        <span id="floating-set-timer-val" class="floating-timer-val">00:00</span>
+      </div>
     </div>
 
     <!-- Floating Glass OS Bottom Navigation Bar -->
@@ -2816,13 +2825,16 @@
       const wrapper = document.getElementById('lift-select-wrapper');
       if (!wrapper) return;
       const trigger = wrapper.querySelector('.custom-select-trigger');
-      const options = Array.from(wrapper.querySelectorAll('.custom-option'));
-      if (!trigger || options.length === 0) return;
+      if (!trigger) return;
+
+      function getVisibleOptions() {
+        return Array.from(wrapper.querySelectorAll('.custom-option')).filter((opt) => !opt.hidden && opt.style.display !== 'none');
+      }
 
       function syncAriaState() {
         const isOpen = wrapper.classList.contains('open');
         trigger.setAttribute('aria-expanded', isOpen ? 'true' : 'false');
-        options.forEach(opt => {
+        Array.from(wrapper.querySelectorAll('.custom-option')).forEach(opt => {
           const isSelected = opt.classList.contains('selected');
           opt.setAttribute('aria-selected', isSelected ? 'true' : 'false');
           opt.setAttribute('tabindex', isSelected ? '0' : '-1');
@@ -2832,18 +2844,19 @@
       // Initial synchronization
       syncAriaState();
 
-      // Maintain ARIA states dynamically on class mutations (selection, open/close)
+      // Maintain ARIA states dynamically on class/DOM mutations (selection, open/close, family filter)
       const observer = new MutationObserver(syncAriaState);
-      observer.observe(wrapper, { attributes: true, subtree: true, attributeFilter: ['class'] });
+      observer.observe(wrapper, { attributes: true, childList: true, subtree: true, attributeFilter: ['class', 'hidden'] });
 
       // Keyboard navigation on trigger
       trigger.addEventListener('keydown', (e) => {
         const isOpen = wrapper.classList.contains('open');
+        const options = getVisibleOptions();
         if (e.key === 'Enter' || e.key === ' ') {
           e.preventDefault();
           trigger.click();
-          if (!isOpen) {
-            const selectedOpt = wrapper.querySelector('.custom-option.selected') || options[0];
+          if (!isOpen && options.length > 0) {
+            const selectedOpt = options.find(o => o.classList.contains('selected')) || options[0];
             if (selectedOpt) selectedOpt.focus();
           }
         } else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
@@ -2851,7 +2864,8 @@
           if (!isOpen) {
             trigger.click();
           }
-          const selectedOpt = wrapper.querySelector('.custom-option.selected') || options[0];
+          const visibleAfter = getVisibleOptions();
+          const selectedOpt = visibleAfter.find(o => o.classList.contains('selected')) || visibleAfter[0];
           if (selectedOpt) selectedOpt.focus();
         } else if (e.key === 'Escape' && isOpen) {
           e.preventDefault();
@@ -2860,37 +2874,37 @@
         }
       });
 
-      // Keyboard navigation on options
-      options.forEach((opt, idx) => {
-        opt.addEventListener('keydown', (e) => {
-          if (e.key === 'Enter' || e.key === ' ') {
-            e.preventDefault();
-            opt.click();
-            trigger.focus();
-          } else if (e.key === 'Escape') {
-            e.preventDefault();
-            wrapper.classList.remove('open');
-            syncAriaState();
-            trigger.focus();
-          } else if (e.key === 'ArrowDown') {
-            e.preventDefault();
-            const nextIdx = (idx + 1) % options.length;
-            options[nextIdx].focus();
-          } else if (e.key === 'ArrowUp') {
-            e.preventDefault();
-            const prevIdx = (idx - 1 + options.length) % options.length;
-            options[prevIdx].focus();
-          } else if (e.key === 'Home') {
-            e.preventDefault();
-            options[0].focus();
-          } else if (e.key === 'End') {
-            e.preventDefault();
-            options[options.length - 1].focus();
-          } else if (e.key === 'Tab') {
-            wrapper.classList.remove('open');
-            syncAriaState();
-          }
-        });
+      // Delegated keyboard navigation on visible options
+      wrapper.addEventListener('keydown', (e) => {
+        const opt = e.target && e.target.closest ? e.target.closest('.custom-option') : null;
+        if (!opt) return;
+        const options = getVisibleOptions();
+        const idx = options.indexOf(opt);
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
+          opt.click();
+          trigger.focus();
+        } else if (e.key === 'Escape') {
+          e.preventDefault();
+          wrapper.classList.remove('open');
+          syncAriaState();
+          trigger.focus();
+        } else if (e.key === 'ArrowDown' && options.length > 0) {
+          e.preventDefault();
+          options[(idx + 1) % options.length].focus();
+        } else if (e.key === 'ArrowUp' && options.length > 0) {
+          e.preventDefault();
+          options[(idx - 1 + options.length) % options.length].focus();
+        } else if (e.key === 'Home' && options.length > 0) {
+          e.preventDefault();
+          options[0].focus();
+        } else if (e.key === 'End' && options.length > 0) {
+          e.preventDefault();
+          options[options.length - 1].focus();
+        } else if (e.key === 'Tab') {
+          wrapper.classList.remove('open');
+          syncAriaState();
+        }
       });
     })();
   </script>

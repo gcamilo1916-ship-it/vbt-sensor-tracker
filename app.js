@@ -44,6 +44,9 @@ const customOptions     = liftSelectWrapper ? liftSelectWrapper.querySelectorAll
 const btnSetToggle      = document.getElementById('btn-set-toggle');
 const btnSetText        = document.getElementById('btn-set-text');
 const floatingSetDock   = document.getElementById('floating-set-dock');
+const floatingSetTimerPill  = document.getElementById('floating-set-timer-pill');
+const floatingSetTimerLabel = document.getElementById('floating-set-timer-label');
+const floatingSetTimerVal   = document.getElementById('floating-set-timer-val');
 
 // Live Weight Control (Milestone 2: R1 & Phase 6 Popover)
 const liveWeightControl      = document.getElementById('live-weight-control');
@@ -1153,10 +1156,14 @@ function endWorkoutSession() {
     clearInterval(interSetRestInterval);
     interSetRestInterval = null;
   }
+  if (typeof stopActiveSetTimer === 'function') {
+    stopActiveSetTimer();
+  }
   restStartTime = null;
   currentRestElapsedSeconds = 0;
   lastDisplayedRestTargetSeconds = null;
   hideRestClockUI();
+  updateFloatingSetTimerPill();
   if (typeof AthleteFX !== 'undefined' && typeof AthleteFX.stopRestCountdown === 'function') {
     AthleteFX.stopRestCountdown();
   }
@@ -1231,10 +1238,12 @@ function stopSessionTimer() {
 // ── Inter-Set Rest Stopwatch & Smart Target Countdown Controller (Requirement R2 & Phase 6) ──
 let restStartTime = null;
 let interSetRestInterval = null;
+let activeSetTimerInterval = null;
 let currentRestElapsedSeconds = 0;
 let activeCoachTargetRestSeconds = null;
 let lastDisplayedRestTargetSeconds = null;
 let lastReplayableSet = null;
+let activeMovementMeta = null;
 
 function formatRestDuration(seconds) {
   if (typeof seconds !== 'number' || isNaN(seconds) || seconds <= 0) return '-';
@@ -1283,15 +1292,64 @@ function resolveTargetRestSeconds(completedSet = null) {
   return null;
 }
 
+function updateFloatingSetTimerPill() {
+  const dockEl = floatingSetDock || (typeof document !== 'undefined' ? document.getElementById('floating-set-dock') : null);
+  const pillEl = floatingSetTimerPill || (typeof document !== 'undefined' ? document.getElementById('floating-set-timer-pill') : null);
+  const labelEl = floatingSetTimerLabel || (typeof document !== 'undefined' ? document.getElementById('floating-set-timer-label') : null);
+  const valEl = floatingSetTimerVal || (typeof document !== 'undefined' ? document.getElementById('floating-set-timer-val') : null);
+
+  const isActive = Boolean(activeSet);
+  if (dockEl && dockEl.classList) {
+    dockEl.classList.toggle('is-set-active', isActive);
+  }
+  if (pillEl && pillEl.classList) {
+    pillEl.classList.toggle('is-set-mode', isActive);
+    pillEl.classList.toggle('is-rest-mode', !isActive);
+  }
+  if (isActive) {
+    const startTs = (activeSet && typeof activeSet.startTime === 'number') ? activeSet.startTime : Date.now();
+    const setSecs = Math.max(0, Math.floor((Date.now() - startTs) / 1000));
+    if (labelEl) labelEl.textContent = 'Set';
+    if (valEl) valEl.textContent = formatRestClockMmSs(setSecs);
+  } else {
+    const restSecs = restStartTime ? Math.max(0, Math.floor((Date.now() - restStartTime) / 1000)) : 0;
+    if (labelEl) labelEl.textContent = 'Rest';
+    if (valEl) valEl.textContent = formatRestClockMmSs(restSecs);
+  }
+}
+
+function startActiveSetTimer() {
+  stopActiveSetTimer();
+  updateFloatingSetTimerPill();
+  if (typeof setInterval === 'function') {
+    activeSetTimerInterval = setInterval(() => {
+      if (!activeSet) {
+        stopActiveSetTimer();
+        updateFloatingSetTimerPill();
+        return;
+      }
+      updateFloatingSetTimerPill();
+    }, 250);
+  }
+}
+
+function stopActiveSetTimer() {
+  if (activeSetTimerInterval) {
+    clearInterval(activeSetTimerInterval);
+    activeSetTimerInterval = null;
+  }
+}
+
 function hideRestClockUI() {
-  const headerTickerEl = document.getElementById('header-rest-ticker');
+  const headerTickerEl = (typeof document !== 'undefined') ? document.getElementById('header-rest-ticker') : null;
   if (headerTickerEl) headerTickerEl.style.display = 'none';
-  const clockEl = sessionRestClock || document.getElementById('session-rest-clock');
+  const clockEl = sessionRestClock || ((typeof document !== 'undefined') ? document.getElementById('session-rest-clock') : null);
   if (clockEl) {
     clockEl.style.display = 'none';
     clockEl.textContent = '00:00';
     if (clockEl.classList) clockEl.classList.remove('is-overrun');
   }
+  updateFloatingSetTimerPill();
 }
 
 function updateRestClockDisplay(targetRestOverride = undefined) {
@@ -1302,33 +1360,16 @@ function updateRestClockDisplay(targetRestOverride = undefined) {
   currentRestElapsedSeconds = Math.max(0, Math.round((Date.now() - restStartTime) / 1000));
   const elapsedStr = formatRestClockMmSs(currentRestElapsedSeconds);
 
-  const restEl = document.getElementById('summary-rest-time');
+  const restEl = (typeof document !== 'undefined') ? document.getElementById('summary-rest-time') : null;
   if (restEl) restEl.textContent = elapsedStr;
 
-  const headerTicker = document.getElementById('header-rest-ticker');
-  const headerTime = document.getElementById('header-rest-time');
-  if (headerTime) headerTime.textContent = elapsedStr;
-  if (headerTicker) headerTicker.style.display = 'inline-flex';
+  // Keep legacy header & session rest clocks hidden while updating floating Rest pill
+  const headerTicker = (typeof document !== 'undefined') ? document.getElementById('header-rest-ticker') : null;
+  if (headerTicker) headerTicker.style.display = 'none';
+  const clockEl = sessionRestClock || ((typeof document !== 'undefined') ? document.getElementById('session-rest-clock') : null);
+  if (clockEl) clockEl.style.display = 'none';
 
-  const clockEl = sessionRestClock || document.getElementById('session-rest-clock');
-  if (clockEl) {
-    const targetRest = (typeof lastDisplayedRestTargetSeconds === 'number' && lastDisplayedRestTargetSeconds > 0)
-      ? lastDisplayedRestTargetSeconds
-      : resolveTargetRestSeconds(null);
-    if (targetRest && targetRest > 0) {
-      if (currentRestElapsedSeconds <= targetRest) {
-        clockEl.textContent = formatRestClockMmSs(targetRest - currentRestElapsedSeconds);
-        if (clockEl.classList) clockEl.classList.remove('is-overrun');
-      } else {
-        clockEl.textContent = `-${formatRestClockMmSs(currentRestElapsedSeconds - targetRest)}`;
-        if (clockEl.classList) clockEl.classList.add('is-overrun');
-      }
-    } else {
-      clockEl.textContent = `+${elapsedStr}`;
-      if (clockEl.classList) clockEl.classList.remove('is-overrun');
-    }
-    clockEl.style.display = 'inline-flex';
-  }
+  updateFloatingSetTimerPill();
 }
 
 /**
@@ -1388,10 +1429,14 @@ function startNewSet(lift = currentLift) {
     clearInterval(interSetRestInterval);
     interSetRestInterval = null;
   }
+  if (typeof stopActiveSetTimer === 'function') {
+    stopActiveSetTimer();
+  }
   restStartTime = null;
   currentRestElapsedSeconds = 0;
   lastDisplayedRestTargetSeconds = null;
   hideRestClockUI();
+  updateFloatingSetTimerPill();
 
   const setLift = canonicalLift(lift || currentLift);
   const setNumber = activeWorkout.sets.length + 1;
@@ -1448,6 +1493,7 @@ function startNewSet(lift = currentLift) {
   if (controlsPanel) {
     controlsPanel.classList.add('set-active-compact');
   }
+  startActiveSetTimer();
 
   if (liveVelocity) liveVelocity.textContent = '0.00';
   if (livePeakVel) livePeakVel.textContent = '0.00';
@@ -1544,6 +1590,7 @@ function endActiveSet() {
   activeSet = null;
 
   // ── Inter-Set Rest Stopwatch & Smart Target Countdown (R2 & Phase 6)
+  stopActiveSetTimer();
   restStartTime = Date.now();
   currentRestElapsedSeconds = 0;
   lastDisplayedRestTargetSeconds = resolveTargetRestSeconds(completedSetForCelebration);
@@ -2255,12 +2302,6 @@ function renderVelocityChangeGraph(animProgress = 1.0) {
   velGraphState.hitTargets = [];
 
   if (series.length === 0) {
-    ctx.save();
-    ctx.fillStyle = '#71717a';
-    ctx.font = "11px 'Helvetica Neue', Helvetica, Arial, sans-serif";
-    ctx.textAlign = 'center';
-    ctx.fillText('Waiting for Rep 1', pad.left + plotW / 2, pad.top + plotH / 2);
-    ctx.restore();
     return;
   }
 
@@ -2501,14 +2542,6 @@ function renderBarPathStage(repIndex = 0, scrubProgress = 1.0, targetCanvasOverr
     ctx.beginPath();
     ctx.arc(centerX, restY, 4, 0, Math.PI * 2);
     ctx.fill();
-
-    // Empty state text (compact on narrow column, full phrase in headless tests)
-    ctx.fillStyle = 'rgba(255, 255, 255, 0.35)';
-    ctx.font = isHeadless
-      ? "10px 'Helvetica Neue', Helvetica, Arial, sans-serif"
-      : "9px 'Helvetica Neue', Helvetica, Arial, sans-serif";
-    ctx.textAlign = 'center';
-    ctx.fillText(w < 140 ? 'Ready' : 'Waiting for Rep 1...', w / 2, h / 2);
 
     if (!targetCanvasOverride) {
       const devEl = document.getElementById('barpath-hud-dev');
@@ -4325,6 +4358,188 @@ async function sendLiftCommand(liftName) {
 /**
  * Dropdown lift selector handler
  */
+const MOVEMENT_SHORT_NAMES = {
+  'Competition Squat': 'Comp Squat',
+  'High-Bar Back Squat': 'High-Bar Sq',
+  'Low-Bar Back Squat': 'Low-Bar Sq',
+  '2-Count Pause Squat': 'Pause Sq',
+  'Tempo Squat (3-1-0)': 'Tempo Sq',
+  'Pin Squat': 'Pin Squat',
+  'Box Squat': 'Box Squat',
+  'Safety Bar Squat': 'SSB Squat',
+  'Front Squat': 'Front Squat',
+  'Belt Squat': 'Belt Squat',
+  'Zercher Squat': 'Zercher Sq',
+  'Anderson Squat': 'Anderson Sq',
+  'Accommodating Chain Squat': 'Chain Squat',
+  'Banded Back Squat': 'Banded Sq',
+  'Competition Bench Press': 'Comp Bench',
+  '2-Count Pause Bench Press': 'Pause Bench',
+  'Touch-and-Go Bench Press': 'TnG Bench',
+  'Spoto Press': 'Spoto Press',
+  'Larsen Press': 'Larsen',
+  'Close-Grip Bench Press': 'Close-Grip',
+  'Wide-Grip Bench Press': 'Wide-Grip',
+  'Pin Bench Press': 'Pin Bench',
+  'Tempo Bench Press (3-1-0)': 'Tempo Bench',
+  '2-Board Bench Press': '2-Board',
+  '3-Board Bench Press': '3-Board',
+  'Barbell Floor Press': 'Floor Press',
+  'Feet-Up Bench Press': 'Feet-Up BP',
+  'Incline Barbell Bench Press': 'Incline BP',
+  'Decline Barbell Bench Press': 'Decline BP',
+  'Accommodating Chain Bench': 'Chain Bench',
+  'Standing Barbell Overhead Press': 'OHP',
+  'Competition Deadlift': 'Comp DL',
+  'Sumo Deadlift': 'Sumo DL',
+  'Conventional Deadlift': 'Conv DL',
+  'Pause Deadlift (Knee Height)': 'Pause DL',
+  'Deficit Deadlift (2-Inch)': 'Deficit DL',
+  '2-Inch Block Pull': '2" Block',
+  '4-Inch Block Pull': '4" Block',
+  'Rack Pull (Below Knee)': 'Rack Pull',
+  'Romanian Deadlift (RDL)': 'RDL',
+  'Stiff-Legged Deadlift': 'Stiff-Leg DL',
+  'Snatch-Grip Deadlift': 'Snatch DL',
+  'Tempo Deadlift (3-1-0)': 'Tempo DL',
+  'Trap Bar Deadlift': 'Trap Bar DL',
+  'Accommodating Chain Deadlift': 'Chain DL',
+  'Barbell Good Morning': 'Good Morning'
+};
+
+function getShortMovementName(name, baseLift = 'Deadlift') {
+  const raw = String(name || '').trim();
+  if (!raw) return canonicalLift(baseLift || 'Deadlift');
+  if (MOVEMENT_SHORT_NAMES[raw]) return MOVEMENT_SHORT_NAMES[raw];
+  return raw
+    .replace(/\bSquat\b/g, 'Sq')
+    .replace(/\bDeadlift\b/g, 'DL')
+    .replace(/\bBench Press\b/g, 'Bench');
+}
+
+function getAllMovementOptions() {
+  if (!liftSelectWrapper || typeof liftSelectWrapper.querySelectorAll !== 'function') return [];
+  return Array.from(liftSelectWrapper.querySelectorAll('.custom-option'));
+}
+
+function setActiveMovementFamily(family) {
+  const fam = canonicalLift(family || 'Deadlift');
+  if (!liftSelectWrapper || typeof liftSelectWrapper.querySelectorAll !== 'function') return;
+  const tabs = Array.from(liftSelectWrapper.querySelectorAll('.lift-family-tab'));
+  tabs.forEach(tab => {
+    const isMatch = sameLift(tab.getAttribute('data-family'), fam);
+    tab.classList.toggle('active', isMatch);
+    if (typeof tab.setAttribute === 'function') tab.setAttribute('aria-selected', isMatch ? 'true' : 'false');
+  });
+  getAllMovementOptions().forEach(opt => {
+    const optFam = canonicalLift(opt.getAttribute('data-family') || opt.getAttribute('data-value') || 'Deadlift');
+    const isVisible = sameLift(optFam, fam);
+    opt.hidden = !isVisible;
+    if (opt.style) opt.style.display = isVisible ? '' : 'none';
+  });
+}
+
+function populateMovementSelectorOptions() {
+  if (!liftSelectWrapper || typeof document === 'undefined' || typeof document.getElementById !== 'function') return;
+  const listEl = document.getElementById('lift-family-options-list');
+  if (!listEl) return;
+
+  const catalog = (typeof window !== 'undefined' && window.ErosPrepEngine && Array.isArray(window.ErosPrepEngine.EXERCISE_CATALOG))
+    ? window.ErosPrepEngine.EXERCISE_CATALOG
+    : [
+        { id: 'high_bar_squat', name: 'High-Bar Back Squat', baseLift: 'Squat', category: 'Variation' },
+        { id: 'pause_squat', name: '2-Count Pause Squat', baseLift: 'Squat', category: 'Variation' },
+        { id: 'tempo_squat_310', name: 'Tempo Squat (3-1-0)', baseLift: 'Squat', category: 'Variation' },
+        { id: 'pause_bench', name: '2-Count Pause Bench Press', baseLift: 'Bench', category: 'Variation' },
+        { id: 'larsen_press', name: 'Larsen Press', baseLift: 'Bench', category: 'Variation' },
+        { id: 'close_grip_bench', name: 'Close-Grip Bench Press', baseLift: 'Bench', category: 'Variation' },
+        { id: 'sumo_deadlift', name: 'Sumo Deadlift', baseLift: 'Deadlift', category: 'Competition' },
+        { id: 'pause_deadlift', name: 'Pause Deadlift (Knee Height)', baseLift: 'Deadlift', category: 'Variation' },
+        { id: 'deficit_deadlift', name: 'Deficit Deadlift (2-Inch)', baseLift: 'Deadlift', category: 'Variation' }
+      ];
+
+  const mainOrder = [
+    { id: 'main_deadlift', name: 'Deadlift', shortName: 'Deadlift', baseLift: 'Deadlift', tag: 'Main', dot: 'dl-dot', code: 'DL', cmd: 'CMD:SL:DL' },
+    { id: 'main_squat', name: 'Squat', shortName: 'Squat', baseLift: 'Squat', tag: 'Main', dot: 'sq-dot', code: 'SQ', cmd: 'CMD:SL:SQ' },
+    { id: 'main_bench', name: 'Bench', shortName: 'Bench', baseLift: 'Bench', tag: 'Main', dot: 'bp-dot', code: 'BP', cmd: 'CMD:SL:BP' }
+  ];
+
+  const dotMap = { Squat: 'sq-dot', Bench: 'bp-dot', Deadlift: 'dl-dot' };
+  const codeMap = { Squat: 'SQ', Bench: 'BP', Deadlift: 'DL' };
+  const cmdMap = { Squat: 'CMD:SL:SQ', Bench: 'CMD:SL:BP', Deadlift: 'CMD:SL:DL' };
+
+  const rows = [];
+  mainOrder.forEach(m => {
+    rows.push(`
+      <div class="custom-option" data-value="${m.baseLift}" data-family="${m.baseLift}" data-is-main="true" data-movement-id="${m.id}" data-movement-name="${m.name}" data-short-name="${m.shortName}" data-code="${m.code}" data-cmd="${m.cmd}" role="option" aria-selected="false" tabindex="-1">
+        <span class="option-dot ${m.dot}" aria-hidden="true"></span>
+        <span class="option-name">${escapeHtml(m.name)}</span>
+        <span class="option-tag">${m.tag}</span>
+      </div>
+    `);
+  });
+
+  catalog
+    .filter(ex => ex && (ex.baseLift === 'Squat' || ex.baseLift === 'Bench' || ex.baseLift === 'Deadlift') && (ex.category === 'Competition' || ex.category === 'Variation'))
+    .forEach(ex => {
+      const fam = ex.baseLift;
+      const shortName = getShortMovementName(ex.name, fam);
+      const safeName = escapeHtml(ex.name);
+      const safeShort = escapeHtml(shortName);
+      const safeId = escapeHtml(ex.id || shortName.toLowerCase().replace(/[^a-z0-9]+/g, '_'));
+      const tag = ex.category === 'Competition' ? 'Comp' : 'Var';
+      rows.push(`
+        <div class="custom-option" data-value="${fam}" data-family="${fam}" data-movement-id="${safeId}" data-movement-name="${safeName}" data-short-name="${safeShort}" data-code="${codeMap[fam]}" data-cmd="${cmdMap[fam]}" role="option" aria-selected="false" tabindex="-1">
+          <span class="option-dot ${dotMap[fam]}" aria-hidden="true"></span>
+          <span class="option-name">${safeName}</span>
+          <span class="option-tag">${tag}</span>
+        </div>
+      `);
+    });
+
+  listEl.innerHTML = rows.join('');
+
+  if (!populateMovementSelectorOptions._bound) {
+    populateMovementSelectorOptions._bound = true;
+
+    const tabEls = Array.from(liftSelectWrapper.querySelectorAll('.lift-family-tab'));
+    tabEls.forEach(tab => {
+      tab.addEventListener('click', (e) => {
+        if (e) {
+          e.preventDefault();
+          e.stopPropagation();
+        }
+        const fam = tab.getAttribute('data-family');
+        if (fam) setActiveMovementFamily(fam);
+      });
+    });
+
+    listEl.addEventListener('click', async (e) => {
+      const opt = e.target && e.target.closest ? e.target.closest('.custom-option') : null;
+      if (!opt) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const val = opt.getAttribute('data-value') || 'Deadlift';
+      const isMain = opt.getAttribute('data-is-main') === 'true';
+      const variationMeta = isMain
+        ? null
+        : {
+            movementId: opt.getAttribute('data-movement-id') || null,
+            movementName: opt.getAttribute('data-movement-name') || opt.getAttribute('data-short-name') || val,
+            shortName: opt.getAttribute('data-short-name') || opt.getAttribute('data-movement-name') || val
+          };
+      applyLiftTheme(val, variationMeta);
+      liftSelectWrapper.classList.remove('open');
+      if (selectTrigger && typeof selectTrigger.setAttribute === 'function') {
+        selectTrigger.setAttribute('aria-expanded', 'false');
+      }
+      await sendLiftCommand(val);
+    });
+  }
+
+  setActiveMovementFamily(currentLift || 'Deadlift');
+}
+
 function toggleDropdown(e) {
   if (e) {
     e.preventDefault();
@@ -4334,52 +4549,49 @@ function toggleDropdown(e) {
   closeTargetRpePopover();
   closeProgrammedDrawer();
   const isOpen = liftSelectWrapper.classList.toggle('open');
+  if (isOpen) {
+    setActiveMovementFamily(currentLift || 'Deadlift');
+  }
   if (selectTrigger && typeof selectTrigger.setAttribute === 'function') {
     selectTrigger.setAttribute('aria-expanded', isOpen ? 'true' : 'false');
   }
 }
 
-selectTrigger.addEventListener('click', toggleDropdown);
+if (selectTrigger) {
+  selectTrigger.addEventListener('click', toggleDropdown);
+}
 
-document.addEventListener('click', (e) => {
-  if (!liftSelectWrapper.contains(e.target)) {
-    liftSelectWrapper.classList.remove('open');
-    if (selectTrigger && typeof selectTrigger.setAttribute === 'function') {
-      selectTrigger.setAttribute('aria-expanded', 'false');
-    }
-  }
-});
-
-customOptions.forEach(opt => {
-  const handleSelect = async (e) => {
-    e.preventDefault();
-    e.stopPropagation();
-    const val = opt.getAttribute('data-value');
-    applyLiftTheme(val);
-    liftSelectWrapper.classList.remove('open');
-    await sendLiftCommand(val);
-  };
-  opt.addEventListener('click', handleSelect);
-});
-
-// Top Header Quick Lift Buttons (S / B / D)
-document.querySelectorAll('.header-lift-btn').forEach(btn => {
-  btn.addEventListener('click', async (e) => {
-    e.preventDefault();
-    const val = btn.getAttribute('data-lift');
-    if (val) {
-      applyLiftTheme(val);
-      await sendLiftCommand(val);
+if (typeof document !== 'undefined' && liftSelectWrapper) {
+  document.addEventListener('click', (e) => {
+    if (!liftSelectWrapper.contains(e.target)) {
+      liftSelectWrapper.classList.remove('open');
+      if (selectTrigger && typeof selectTrigger.setAttribute === 'function') {
+        selectTrigger.setAttribute('aria-expanded', 'false');
+      }
     }
   });
-});
+}
+
+// Top Header Quick Lift Buttons (S / B / D)
+if (typeof document !== 'undefined' && typeof document.querySelectorAll === 'function') {
+  document.querySelectorAll('.header-lift-btn').forEach(btn => {
+    btn.addEventListener('click', async (e) => {
+      e.preventDefault();
+      const val = btn.getAttribute('data-lift');
+      if (val) {
+        applyLiftTheme(val);
+        await sendLiftCommand(val);
+      }
+    });
+  });
+}
 
 /**
  * Updates active lift theme and movement denomination.
  * If a set is currently active under a different lift, automatically ends & saves
  * that set under its original lift so subsequent sets start under the new lift.
  */
-function applyLiftTheme(liftName) {
+function applyLiftTheme(liftName, variationMeta = null) {
   const nextLift = canonicalLift(liftName || 'Deadlift');
 
   if (activeSet && !sameLift(activeSet.lift, nextLift)) {
@@ -4387,31 +4599,51 @@ function applyLiftTheme(liftName) {
   }
 
   currentLift = nextLift;
-  if (selectedLiftText) selectedLiftText.textContent = nextLift;
-  const liftCodeEl = selectedLiftCode || document.getElementById('selected-lift-code');
+  activeMovementMeta = (variationMeta && (variationMeta.shortName || variationMeta.movementName))
+    ? {
+        movementId: variationMeta.movementId || null,
+        movementName: variationMeta.movementName || variationMeta.shortName,
+        shortName: variationMeta.shortName || variationMeta.movementName
+      }
+    : null;
+
+  const displayMovementName = activeMovementMeta ? activeMovementMeta.shortName : nextLift;
+  if (selectedLiftText) selectedLiftText.textContent = displayMovementName;
+  const liftCodeEl = selectedLiftCode || ((typeof document !== 'undefined') ? document.getElementById('selected-lift-code') : null);
   if (liftCodeEl) {
     const lower = nextLift.toLowerCase();
     liftCodeEl.textContent = lower.includes('dead') ? 'DL' : (lower.includes('squat') ? 'SQ' : (lower.includes('bench') ? 'BP' : nextLift.slice(0, 2).toUpperCase()));
   }
-  if (document.body && document.body.classList) {
+  if (typeof document !== 'undefined' && document.body && document.body.classList) {
     document.body.classList.remove('theme-deadlift', 'theme-squat', 'theme-bench');
     document.body.classList.add(`theme-${nextLift.toLowerCase()}`);
-  } else {
+  } else if (typeof document !== 'undefined' && document.body) {
     document.body.className = `theme-${nextLift.toLowerCase()}`;
   }
 
-  customOptions.forEach(o => o.classList.remove('selected'));
-  const targetOpt = Array.from(customOptions).find(o => sameLift(o.getAttribute('data-value'), nextLift));
+  const opts = getAllMovementOptions();
+  opts.forEach(o => o.classList.remove('selected'));
+  let targetOpt = null;
+  if (activeMovementMeta && activeMovementMeta.movementId) {
+    targetOpt = opts.find(o => o.getAttribute('data-movement-id') === activeMovementMeta.movementId);
+  }
+  if (!targetOpt) {
+    targetOpt = opts.find(o => o.getAttribute('data-is-main') === 'true' && sameLift(o.getAttribute('data-value'), nextLift))
+      || opts.find(o => sameLift(o.getAttribute('data-value'), nextLift));
+  }
   if (targetOpt) targetOpt.classList.add('selected');
+  setActiveMovementFamily(nextLift);
 
   // Sync top header lift buttons
-  const headerBtns = document.querySelectorAll('.header-lift-btn');
-  if (headerBtns && headerBtns.length > 0) {
-    headerBtns.forEach(btn => {
-      const isTarget = sameLift(btn.getAttribute('data-lift'), nextLift);
-      btn.classList.toggle('active', isTarget);
-      btn.setAttribute('aria-checked', isTarget ? 'true' : 'false');
-    });
+  if (typeof document !== 'undefined' && typeof document.querySelectorAll === 'function') {
+    const headerBtns = document.querySelectorAll('.header-lift-btn');
+    if (headerBtns && headerBtns.length > 0) {
+      headerBtns.forEach(btn => {
+        const isTarget = sameLift(btn.getAttribute('data-lift'), nextLift);
+        btn.classList.toggle('active', isTarget);
+        btn.setAttribute('aria-checked', isTarget ? 'true' : 'false');
+      });
+    }
   }
 
   // Update MVT baseline subtext
@@ -8880,7 +9112,9 @@ function initProgrammedWorkoutDrawer() {
 // ── Kickoff Execution on DOM Ready ──
 document.addEventListener('DOMContentLoaded', () => {
   initStorage();
+  populateMovementSelectorOptions();
   applyLiftTheme('Deadlift');
+  updateFloatingSetTimerPill();
   setTargetRpe(8.0);
   initTouchActiveStates();
   initBleSheetDrag();

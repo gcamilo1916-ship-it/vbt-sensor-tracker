@@ -450,15 +450,15 @@ runTest('2.2 app.js exports renderBarPathStage and toggleBarPathMode to window',
   assert.strictEqual(typeof mockWindow.stopReplay, 'function', 'stopReplay not exported');
 });
 
-runTest('2.3 Initial state: PATH mode active, empty set shows WAITING message', () => {
+runTest('2.3 Initial state: PATH mode active, empty set renders cleanly without Ready/Waiting text', () => {
   const canvas = elements['bar-path-canvas'];
   const ctx = canvas.getContext('2d');
   ctx.operations.length = 0;
 
   mockWindow.renderBarPathStage(0, 1.0);
 
-  const fillTextOp = ctx.operations.find(o => o.op === 'fillText' && o.args[0].includes('Waiting for Rep 1'));
-  assert.ok(fillTextOp, 'Canvas must render "Waiting for Rep 1..." when no reps present');
+  const idleTextOp = ctx.operations.find(o => o.op === 'fillText' && (o.args[0].includes('Waiting for Rep 1') || o.args[0].trim() === 'Ready'));
+  assert.strictEqual(idleTextOp, undefined, 'Canvas must not render "Ready" or "Waiting for Rep 1" when no reps present');
   assert.strictEqual(elements['barpath-hud-dev'].textContent, '0.0 cm');
   assert.strictEqual(elements['barpath-hud-eff'].textContent, '100%');
 });
