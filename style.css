@@ -4860,6 +4860,68 @@ button, input, select, textarea {
   gap: 14px;
 }
 
+.athlete-settings-toggle-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 14px;
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 14px;
+}
+
+.athlete-settings-toggle-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.eros-switch {
+  position: relative;
+  display: inline-block;
+  width: 44px;
+  height: 24px;
+  flex-shrink: 0;
+}
+
+.eros-switch input {
+  opacity: 0;
+  width: 0;
+  height: 0;
+}
+
+.eros-switch-slider {
+  position: absolute;
+  cursor: pointer;
+  inset: 0;
+  background: rgba(255, 255, 255, 0.14);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  border-radius: 999px;
+  transition: background 0.2s ease, border-color 0.2s ease;
+}
+
+.eros-switch-slider::before {
+  content: "";
+  position: absolute;
+  height: 18px;
+  width: 18px;
+  left: 2px;
+  top: 2px;
+  background: #ffffff;
+  border-radius: 50%;
+  transition: transform 0.2s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.eros-switch input:checked + .eros-switch-slider {
+  background: rgba(var(--accent-rgb), 0.35);
+  border-color: var(--current-accent);
+}
+
+.eros-switch input:checked + .eros-switch-slider::before {
+  transform: translateX(20px);
+}
+
 .athlete-coach-status-banner {
   display: flex;
   justify-content: space-between;

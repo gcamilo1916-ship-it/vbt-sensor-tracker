@@ -288,6 +288,55 @@ class TestVBTFirmwareTier4Workloads(unittest.TestCase):
         self.assertGreater(tracker.reps[1]["max_horiz_dev_cm"], 1.0)
         self.assertLess(tracker.reps[1]["path_efficiency_pct"], 99.5)
 
+    def test_w08_deadlift_and_paused_bench_path_payload_mtu_workload(self):
+        """W8: Combined powerlifting workload: concentric-only Deadlift + opposite-curve (-8cm/+8cm) paused Bench with 45 deg/s roll and 5-deg tilt."""
+        # 1. Concentric-only Deadlift
+        dl_tracker = RobustVBTTracker(initial_baseline=9.81)
+        dl_tracker.filter.init_from_gravity(0.0, 0.0, 9.81)
+        dt = 0.01
+        t = 0.0
+        for _ in range(50):
+            dl_tracker.step(t, 0.0, 0.0, 9.81, 0.0, 0.0, 0.0, dt)
+            t += dt
+        for idx, s in enumerate(VBTKinematicGenerator.generate_concentric_bell(1.0, 0.62, dt)["samples"]):
+            dl_tracker.step(t, 0.0, 0.9 * math.sin(2.0 * math.pi * idx / 100.0), 9.81 + s["a"], 0.04, 0.0, 0.0, dt)
+            t += dt
+        for _ in range(50):
+            dl_tracker.step(t, 0.0, 0.0, 9.81, 0.0, 0.0, 0.0, dt)
+            t += dt
+
+        self.assertEqual(len(dl_tracker.reps), 1)
+        dl_rep = dl_tracker.reps[0]
+        self.assertTrue(dl_rep["path_payload"].startswith("PATH|E:|C:"))
+        self.assertLessEqual(len(dl_rep["path_payload"]), 175)
+
+        # 2. Paused Bench (-8cm J-curve vs +8cm forward flare) under 5-deg tilt, 45 deg/s roll, 2.5s chest pause
+        roll_rate = math.radians(45.0)
+        tilt_rad = math.radians(5.0)
+        results = {}
+        for curve_cm in (-8.0, +8.0):
+            stream = VBTKinematicGenerator.generate_curved_bench_profile(
+                ecc_dur=1.0, conc_dur=0.9, curve_peak_cm=curve_cm,
+                tilt_deg=5.0, roll_rate_rad_s=roll_rate, dt=dt, pause_s=2.5
+            )
+            tr = RobustVBTTracker(initial_baseline=9.81)
+            tr.filter.init_from_gravity(9.81 * math.sin(tilt_rad), 0.0, 9.81 * math.cos(tilt_rad))
+            for s in stream:
+                tr.step(*s, dt)
+            last_t = stream[-1][0]
+            last_phi = roll_rate * (1.0 + 0.9)
+            for k in range(1, 55):
+                tr.step(last_t + k * dt, 9.81 * math.sin(tilt_rad),
+                        9.81 * math.cos(tilt_rad) * math.sin(last_phi),
+                        9.81 * math.cos(tilt_rad) * math.cos(last_phi),
+                        0.0, 0.0, 0.0, dt)
+            self.assertEqual(len(tr.reps), 1)
+            self.assertLessEqual(len(tr.reps[0]["path_payload"]), 175)
+            results[curve_cm] = tr.reps[0]["path_points"]
+
+        self.assertLess(min(p["dx"] for p in results[-8.0]), -4.0)
+        self.assertGreater(max(p["dx"] for p in results[+8.0]), 4.0)
+
 
 if __name__ == "__main__":
     unittest.main()

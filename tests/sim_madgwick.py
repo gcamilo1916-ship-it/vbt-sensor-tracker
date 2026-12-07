@@ -170,6 +170,19 @@ class RobustVBTTracker:
         self.horiz_arc_length = 0.0
         self.max_horiz_dev_cm = 0.0
         self.path_efficiency_pct = 100.0
+        self.shaft_axis = (1.0, 0.0, 0.0)
+        self.MAX_REP_SAMPLES = 600
+        self.rep_buf_avert = []
+        self.rep_buf_asag = []
+        self.rep_buf_vvert = []
+        self.rep_turnaround_idx = -1
+        self.rep_has_eccentric = False
+        self.rep_sample_dt_s = 0.01
+        self.rep_decim_stride = 1
+        self.rep_accum_count = 0
+        self.rep_accum_avert = 0.0
+        self.rep_accum_asag = 0.0
+        self.rep_accum_vvert = 0.0
         self.currentState = "IDLE"
         self.reps = []
         self.state_start_time = 0.0
@@ -186,6 +199,47 @@ class RobustVBTTracker:
         self.buf_g = []
         self.is_stationary = False
         self.stationary_count = 0
+
+    def _reset_rep_buffer(self, dt=0.01):
+        self.rep_buf_avert = []
+        self.rep_buf_asag = []
+        self.rep_buf_vvert = []
+        self.rep_turnaround_idx = -1
+        self.rep_has_eccentric = False
+        self.rep_sample_dt_s = dt
+        self.rep_decim_stride = 1
+        self.rep_accum_count = 0
+        self.rep_accum_avert = 0.0
+        self.rep_accum_asag = 0.0
+        self.rep_accum_vvert = 0.0
+
+    def _fold_rep_buffer_2to1(self):
+        half = len(self.rep_buf_avert) // 2
+        self.rep_buf_avert = [0.5 * (self.rep_buf_avert[2 * i] + self.rep_buf_avert[2 * i + 1]) for i in range(half)]
+        self.rep_buf_asag = [0.5 * (self.rep_buf_asag[2 * i] + self.rep_buf_asag[2 * i + 1]) for i in range(half)]
+        self.rep_buf_vvert = [0.5 * (self.rep_buf_vvert[2 * i] + self.rep_buf_vvert[2 * i + 1]) for i in range(half)]
+        if self.rep_turnaround_idx >= 0:
+            self.rep_turnaround_idx //= 2
+        self.rep_decim_stride *= 2
+        self.rep_sample_dt_s *= 2.0
+
+    def _append_rep_sample(self, avert, asag, vvert):
+        if len(self.rep_buf_avert) >= self.MAX_REP_SAMPLES:
+            self._fold_rep_buffer_2to1()
+        self.rep_accum_avert += avert
+        self.rep_accum_asag += asag
+        self.rep_accum_vvert += vvert
+        self.rep_accum_count += 1
+        if self.rep_accum_count < self.rep_decim_stride:
+            return
+        inv = 1.0 / float(self.rep_accum_count)
+        self.rep_buf_avert.append(self.rep_accum_avert * inv)
+        self.rep_buf_asag.append(self.rep_accum_asag * inv)
+        self.rep_buf_vvert.append(self.rep_accum_vvert * inv)
+        self.rep_accum_avert = 0.0
+        self.rep_accum_asag = 0.0
+        self.rep_accum_vvert = 0.0
+        self.rep_accum_count = 0
 
     def step(self, t, ax, ay, az, gx, gy, gz, dt=0.01):
         a_vec = [ax, ay, az]
@@ -268,8 +322,18 @@ class RobustVBTTracker:
         ay_h = lin_ay - (a_vert * gy_body)
         az_h = lin_az - (a_vert * gz_body)
 
+        bx, by, bz = self.shaft_axis
+        b_norm = math.sqrt(bx*bx + by*by + bz*bz)
+        sx = (gy_body * bz) - (gz_body * by)
+        sy = (gz_body * bx) - (gx_body * bz)
+        sz = (gx_body * by) - (gy_body * bx)
+        s_norm = math.sqrt(sx*sx + sy*sy + sz*sz)
+        a_sag = (((ax_h * sx) + (ay_h * sy) + (az_h * sz)) / s_norm) if (b_norm > 1e-4 and s_norm > (1e-3 * b_norm)) else 0.0
+
         # Physics Integration & Contextual ZUPT
         ALPHA = 0.40
+        HORIZ_ALPHA = 0.35
+        HORIZ_ACCEL_DEADBAND = 0.12
         HORIZ_VEL_DECAY = 0.96
         HORIZ_POS_DECAY = 0.992
         if self.currentState == "IDLE":
@@ -304,12 +368,15 @@ class RobustVBTTracker:
                     self.dy_h *= 0.90
                     self.dz_h *= 0.90
                 else:
-                    self.filt_ax_h = ALPHA * ax_h + (1.0 - ALPHA) * self.filt_ax_h
-                    self.filt_ay_h = ALPHA * ay_h + (1.0 - ALPHA) * self.filt_ay_h
-                    self.filt_az_h = ALPHA * az_h + (1.0 - ALPHA) * self.filt_az_h
-                    self.vx_h = (self.vx_h + self.filt_ax_h * dt) * HORIZ_VEL_DECAY
-                    self.vy_h = (self.vy_h + self.filt_ay_h * dt) * HORIZ_VEL_DECAY
-                    self.vz_h = (self.vz_h + self.filt_az_h * dt) * HORIZ_VEL_DECAY
+                    self.filt_ax_h = HORIZ_ALPHA * ax_h + (1.0 - HORIZ_ALPHA) * self.filt_ax_h
+                    self.filt_ay_h = HORIZ_ALPHA * ay_h + (1.0 - HORIZ_ALPHA) * self.filt_ay_h
+                    self.filt_az_h = HORIZ_ALPHA * az_h + (1.0 - HORIZ_ALPHA) * self.filt_az_h
+                    eff_ax_h = 0.0 if abs(self.filt_ax_h) < HORIZ_ACCEL_DEADBAND else self.filt_ax_h
+                    eff_ay_h = 0.0 if abs(self.filt_ay_h) < HORIZ_ACCEL_DEADBAND else self.filt_ay_h
+                    eff_az_h = 0.0 if abs(self.filt_az_h) < HORIZ_ACCEL_DEADBAND else self.filt_az_h
+                    self.vx_h = (self.vx_h + eff_ax_h * dt) * HORIZ_VEL_DECAY
+                    self.vy_h = (self.vy_h + eff_ay_h * dt) * HORIZ_VEL_DECAY
+                    self.vz_h = (self.vz_h + eff_az_h * dt) * HORIZ_VEL_DECAY
                     self.dx_h = (self.dx_h * HORIZ_POS_DECAY) + self.vx_h * dt
                     self.dy_h = (self.dy_h * HORIZ_POS_DECAY) + self.vy_h * dt
                     self.dz_h = (self.dz_h * HORIZ_POS_DECAY) + self.vz_h * dt
@@ -318,6 +385,12 @@ class RobustVBTTracker:
                     cur_dev_cm = min(50.0, max(0.0, math.sqrt(self.dx_h**2 + self.dy_h**2 + self.dz_h**2) * 100.0))
                     if cur_dev_cm > self.max_horiz_dev_cm:
                         self.max_horiz_dev_cm = cur_dev_cm
+            pause_clamped = self.is_stationary
+            self._append_rep_sample(
+                0.0 if pause_clamped else a_vert,
+                0.0 if pause_clamped else a_sag,
+                0.0 if pause_clamped else self.velocity,
+            )
         else: # CONCENTRIC
             if self.is_stationary and self.rep_displacement < 0.12 and abs(a_vert) < 0.20 and (t - self.state_start_time) > 0.25:
                 self.velocity = 0.0
@@ -335,12 +408,15 @@ class RobustVBTTracker:
                     self.dy_h *= 0.90
                     self.dz_h *= 0.90
                 else:
-                    self.filt_ax_h = ALPHA * ax_h + (1.0 - ALPHA) * self.filt_ax_h
-                    self.filt_ay_h = ALPHA * ay_h + (1.0 - ALPHA) * self.filt_ay_h
-                    self.filt_az_h = ALPHA * az_h + (1.0 - ALPHA) * self.filt_az_h
-                    self.vx_h = (self.vx_h + self.filt_ax_h * dt) * HORIZ_VEL_DECAY
-                    self.vy_h = (self.vy_h + self.filt_ay_h * dt) * HORIZ_VEL_DECAY
-                    self.vz_h = (self.vz_h + self.filt_az_h * dt) * HORIZ_VEL_DECAY
+                    self.filt_ax_h = HORIZ_ALPHA * ax_h + (1.0 - HORIZ_ALPHA) * self.filt_ax_h
+                    self.filt_ay_h = HORIZ_ALPHA * ay_h + (1.0 - HORIZ_ALPHA) * self.filt_ay_h
+                    self.filt_az_h = HORIZ_ALPHA * az_h + (1.0 - HORIZ_ALPHA) * self.filt_az_h
+                    eff_ax_h = 0.0 if abs(self.filt_ax_h) < HORIZ_ACCEL_DEADBAND else self.filt_ax_h
+                    eff_ay_h = 0.0 if abs(self.filt_ay_h) < HORIZ_ACCEL_DEADBAND else self.filt_ay_h
+                    eff_az_h = 0.0 if abs(self.filt_az_h) < HORIZ_ACCEL_DEADBAND else self.filt_az_h
+                    self.vx_h = (self.vx_h + eff_ax_h * dt) * HORIZ_VEL_DECAY
+                    self.vy_h = (self.vy_h + eff_ay_h * dt) * HORIZ_VEL_DECAY
+                    self.vz_h = (self.vz_h + eff_az_h * dt) * HORIZ_VEL_DECAY
                     self.dx_h = (self.dx_h * HORIZ_POS_DECAY) + self.vx_h * dt
                     self.dy_h = (self.dy_h * HORIZ_POS_DECAY) + self.vy_h * dt
                     self.dz_h = (self.dz_h * HORIZ_POS_DECAY) + self.vz_h * dt
@@ -357,6 +433,11 @@ class RobustVBTTracker:
                     self.low_velocity_concentric_count += 1
                 else:
                     self.low_velocity_concentric_count = 0
+                self._append_rep_sample(
+                    0.0 if self.is_stationary else a_vert,
+                    0.0 if self.is_stationary else a_sag,
+                    0.0 if self.is_stationary else self.velocity,
+                )
 
         if abs(self.velocity) > 8.0:
             self.velocity = 0.0
@@ -368,6 +449,7 @@ class RobustVBTTracker:
             self.horiz_arc_length = 0.0
             self.max_horiz_dev_cm = 0.0
             self.path_efficiency_pct = 100.0
+            self._reset_rep_buffer(dt)
             self.concentric_lockout_until = t + 0.25
             self.currentState = "IDLE"
 
@@ -385,6 +467,8 @@ class RobustVBTTracker:
                 self.horiz_arc_length = 0.0
                 self.max_horiz_dev_cm = 0.0
                 self.path_efficiency_pct = 100.0
+                self._reset_rep_buffer(dt)
+                self._append_rep_sample(a_vert, 0.0 if self.is_stationary else a_sag, self.velocity)
             elif self.velocity > 0.12 and t >= self.concentric_lockout_until:
                 self.currentState = "CONCENTRIC"
                 self.state_start_time = t
@@ -399,6 +483,8 @@ class RobustVBTTracker:
                 self.horiz_arc_length = 0.0
                 self.max_horiz_dev_cm = 0.0
                 self.path_efficiency_pct = 100.0
+                self._reset_rep_buffer(dt)
+                self._append_rep_sample(a_vert, 0.0 if self.is_stationary else a_sag, self.velocity)
 
         elif self.currentState == "ECCENTRIC":
             # Inflection point -> concentric
@@ -412,6 +498,12 @@ class RobustVBTTracker:
                 self.is_stationary = False
                 self.vx_h = self.vy_h = self.vz_h = 0.0
                 self.filt_ax_h = self.filt_ay_h = self.filt_az_h = 0.0
+                self.rep_turnaround_idx = (len(self.rep_buf_asag) - 1) if len(self.rep_buf_asag) > 1 else len(self.rep_buf_asag)
+                self.rep_has_eccentric = (self.rep_turnaround_idx >= 5)
+                self.rep_accum_avert = 0.0
+                self.rep_accum_asag = 0.0
+                self.rep_accum_vvert = 0.0
+                self.rep_accum_count = 0
             elif state_duration > 8.0 or self.motionless_in_eccentric_ms > 3500:
                 self.currentState = "IDLE"
                 self.velocity = 0.0
@@ -422,6 +514,7 @@ class RobustVBTTracker:
                 self.horiz_arc_length = 0.0
                 self.max_horiz_dev_cm = 0.0
                 self.path_efficiency_pct = 100.0
+                self._reset_rep_buffer(dt)
 
         elif self.currentState == "CONCENTRIC":
             is_explosive = (self.peak_velocity >= 0.55)
@@ -441,13 +534,23 @@ class RobustVBTTracker:
                     max_dev_m = self.max_horiz_dev_cm * 0.01
                     total_path_m = math.sqrt(self.rep_displacement**2 + max_dev_m**2) + (0.25 * self.horiz_arc_length)
                     self.path_efficiency_pct = min(100.0, max(0.0, (self.rep_displacement / total_path_m) * 100.0)) if total_path_m > 1e-4 else 100.0
+                    path_info = self._build_detrended_path_payload(self.rep_displacement)
+                    if path_info["detrended_max_dev_cm"] > self.max_horiz_dev_cm:
+                        self.max_horiz_dev_cm = min(50.0, path_info["detrended_max_dev_cm"])
+                    if path_info["path_efficiency_pct"] is not None and path_info["detrended_max_dev_cm"] > 0.05:
+                        self.path_efficiency_pct = min(self.path_efficiency_pct, path_info["path_efficiency_pct"])
                     self.reps.append({
                         "mcv": mcv,
                         "disp": self.rep_displacement,
                         "dur": rep_dur,
                         "t": t,
                         "max_horiz_dev_cm": self.max_horiz_dev_cm,
-                        "path_efficiency_pct": self.path_efficiency_pct
+                        "path_efficiency_pct": self.path_efficiency_pct,
+                        "path_payload": path_info["payload"],
+                        "path_points": path_info["points"],
+                        "sample_dt_s": self.rep_sample_dt_s,
+                        "decim_stride": self.rep_decim_stride,
+                        "buf_count": len(self.rep_buf_asag),
                     })
                 self.velocity = 0.0
                 self.filtered_accel = 0.0
@@ -458,9 +561,117 @@ class RobustVBTTracker:
                 self.horiz_arc_length = 0.0
                 self.max_horiz_dev_cm = 0.0
                 self.path_efficiency_pct = 100.0
+                self._reset_rep_buffer(dt)
                 refractory = 0.14 if is_explosive else 0.25
                 if not is_abort_motionless: self.concentric_lockout_until = t + refractory
                 self.currentState = "IDLE"
+
+    def _detrend_segment(self, start_idx, end_idx, is_eccentric, start_dx, seg_dt=0.01):
+        n = end_idx - start_idx
+        if n <= 0:
+            return [], [], start_dx, 0.0
+        if n == 1:
+            return [start_dx], [0.0 if is_eccentric else 1.0], start_dx, 0.0
+
+        seg_vraw = [0.0] * n
+        seg_z = [0.0] * n
+        min_z = 0.0
+        max_z = 0.0
+        for k in range(1, n):
+            seg_vraw[k] = seg_vraw[k - 1] + 0.5 * (self.rep_buf_asag[start_idx + k - 1] + self.rep_buf_asag[start_idx + k]) * seg_dt
+            seg_z[k] = seg_z[k - 1] + 0.5 * (self.rep_buf_vvert[start_idx + k - 1] + self.rep_buf_vvert[start_idx + k]) * seg_dt
+            if seg_z[k] < min_z:
+                min_z = seg_z[k]
+            if seg_z[k] > max_z:
+                max_z = seg_z[k]
+
+        v_end = seg_vraw[n - 1]
+        seg_dx = [start_dx] * n
+        horiz_arc = 0.0
+        prev_v_corr = 0.0
+        for k in range(1, n):
+            frac = k / float(n - 1)
+            v_corr = seg_vraw[k] - frac * v_end
+            step_dx = 0.5 * (prev_v_corr + v_corr) * seg_dt
+            seg_dx[k] = seg_dx[k - 1] + step_dx
+            horiz_arc += abs(step_dx)
+            prev_v_corr = v_corr
+
+        seg_y = [0.0] * n
+        if is_eccentric:
+            span = abs(min_z)
+            for k in range(n):
+                seg_y[k] = max(0.0, min(1.0, 1.0 + (seg_z[k] / span))) if span > 0.03 else (1.0 - (k / float(n - 1)))
+            seg_y[0] = 1.0
+            seg_y[n - 1] = 0.0
+        else:
+            span = max_z if max_z > 0.03 else 0.0
+            for k in range(n):
+                seg_y[k] = max(0.0, min(1.0, seg_z[k] / span)) if span > 0.03 else (k / float(n - 1))
+            seg_y[0] = 0.0
+            seg_y[n - 1] = 1.0
+
+        return seg_dx, seg_y, seg_dx[-1], horiz_arc
+
+    def _build_detrended_path_payload(self, rep_disp_m):
+        seg_dt = self.rep_sample_dt_s
+        total = len(self.rep_buf_asag)
+        min_ecc_samples = 2 if self.rep_decim_stride > 1 else 5
+        ecc_end = self.rep_turnaround_idx if (self.rep_has_eccentric and min_ecc_samples <= self.rep_turnaround_idx < total) else 0
+        con_start = self.rep_turnaround_idx if (self.rep_has_eccentric and 0 < self.rep_turnaround_idx < total) else ecc_end
+        con_end = total
+        if con_end - con_start < 4:
+            return {
+                "payload": "PATH|E:|C:0,0,0;100,0,0",
+                "points": [],
+                "detrended_max_dev_cm": 0.0,
+                "path_efficiency_pct": None,
+            }
+
+        ecc_dx, ecc_y = [], []
+        turnaround_dx = 0.0
+        ecc_arc = 0.0
+        if ecc_end >= min_ecc_samples:
+            ecc_dx, ecc_y, turnaround_dx, ecc_arc = self._detrend_segment(0, ecc_end, True, 0.0, seg_dt)
+
+        con_dx, con_y, _, con_arc = self._detrend_segment(con_start, con_end, False, turnaround_dx, seg_dt)
+        all_dx = ecc_dx + con_dx
+        max_abs_dx_m = max((abs(d) for d in all_dx), default=0.0)
+        detrended_max_dev_cm = min(50.0, max(0.0, max_abs_dx_m * 100.0))
+
+        con_vert = rep_disp_m if rep_disp_m > 0.05 else 0.12
+        total_vert = (2.0 * con_vert) if ecc_end >= min_ecc_samples else con_vert
+        total_arc = math.sqrt(total_vert**2 + (ecc_arc + con_arc)**2) + 0.25 * (ecc_arc + con_arc)
+        eff_pct = min(100.0, max(0.0, (total_vert / total_arc) * 100.0)) if total_arc > 1e-4 else 100.0
+
+        points = []
+        ecc_tokens = []
+        if ecc_end >= min_ecc_samples:
+            E_PTS = 6
+            for i in range(E_PTS):
+                idx = (i * (len(ecc_dx) - 1)) // (E_PTS - 1)
+                y_pct = max(0, min(100, int(round(ecc_y[idx] * 100.0))))
+                dx_mm = max(-500, min(500, int(round(ecc_dx[idx] * 1000.0))))
+                ecc_tokens.append(f"{y_pct},{dx_mm}")
+                points.append({"y": y_pct / 100.0, "dx": dx_mm / 10.0, "v": 0.0, "phase": "ecc"})
+
+        con_tokens = []
+        C_PTS = 9
+        for i in range(C_PTS):
+            idx = (i * (len(con_dx) - 1)) // (C_PTS - 1)
+            y_pct = max(0, min(100, int(round(con_y[idx] * 100.0))))
+            dx_mm = max(-500, min(500, int(round(con_dx[idx] * 1000.0))))
+            v_cms = max(0, min(500, int(round(max(0.0, self.rep_buf_vvert[con_start + idx]) * 100.0))))
+            con_tokens.append(f"{y_pct},{dx_mm},{v_cms}")
+            points.append({"y": y_pct / 100.0, "dx": dx_mm / 10.0, "v": v_cms / 100.0, "phase": "con"})
+
+        payload = f"PATH|E:{';'.join(ecc_tokens)}|C:{';'.join(con_tokens)}"
+        return {
+            "payload": payload,
+            "points": points,
+            "detrended_max_dev_cm": detrended_max_dev_cm,
+            "path_efficiency_pct": eff_pct,
+        }
 
 
 def make_bell_profile(duration_s, v_peak, is_downward=False):

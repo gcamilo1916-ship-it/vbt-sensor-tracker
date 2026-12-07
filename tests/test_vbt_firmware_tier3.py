@@ -329,6 +329,72 @@ class TestVBTFirmwareTier3Interactions(unittest.TestCase):
         self.assertGreater(rep["max_horiz_dev_cm"], 0.5)
         self.assertLess(rep["path_efficiency_pct"], 100.0)
 
+    def test_p12_eccentric_concentric_path_continuity_and_mtu_247(self):
+        """P12: Verify PATH|E:...|C:... preserves eccentric-to-concentric turnaround dx continuity and main.cpp sets MTU 247."""
+        from tests.vbt_test_fixtures import VBTKinematicGenerator, VBTCppSourceAnalyzer
+        analyzer = VBTCppSourceAnalyzer()
+        self.assertRegex(analyzer.content, r"BLEDevice::setMTU\s*\(\s*247\s*\)")
+        self.assertIn("beb5483e-36e1-4688-b7f5-ea07361b26aa", analyzer.content.lower())
+
+        stream = VBTKinematicGenerator.generate_curved_bench_profile(
+            ecc_dur=1.0, conc_dur=0.9, curve_peak_cm=5.0,
+            tilt_deg=0.0, roll_rate_rad_s=0.0, dt=0.01
+        )
+        tracker = RobustVBTTracker(initial_baseline=9.81)
+        tracker.filter.init_from_gravity(0.0, 0.0, 9.81)
+        for t, ax, ay, az, gx, gy, gz in stream:
+            tracker.step(t, ax, ay, az, gx, gy, gz, 0.01)
+        last_t = stream[-1][0]
+        for k in range(1, 55):
+            tracker.step(last_t + k * 0.01, 0.0, 0.0, 9.81, 0.0, 0.0, 0.0, 0.01)
+
+        self.assertEqual(len(tracker.reps), 1)
+        pts = tracker.reps[0]["path_points"]
+        ecc_pts = [p for p in pts if p["phase"] == "ecc"]
+        con_pts = [p for p in pts if p["phase"] == "con"]
+        self.assertEqual(len(ecc_pts), 6)
+        self.assertEqual(len(con_pts), 9)
+        self.assertAlmostEqual(ecc_pts[-1]["dx"], con_pts[0]["dx"], delta=0.5,
+                               msg="Eccentric end dx and concentric start dx must connect smoothly at turnaround")
+
+    def test_p13_grinder_decimation_preserves_eccentric_concentric_turnaround(self):
+        """P13: 2:1 buffer decimation on >6s grinder halves rep_turnaround_idx cleanly and preserves turnaround dx continuity."""
+        tracker = RobustVBTTracker(initial_baseline=9.81)
+        tracker.filter.init_from_gravity(0.0, 0.0, 9.81)
+        dt = 0.01
+        t = 0.0
+
+        # 1.2s eccentric + 2.5s pause + 3.75s concentric grinder (~710 buffered samples -> 2:1 fold)
+        for av, gr in make_bell_profile(1.2, 0.45, is_downward=True):
+            tracker.step(t, 0.0, -0.35, 9.81 + av, gr, 0.0, 0.0, dt)
+            t += dt
+        for _ in range(250):
+            tracker.step(t, 0.0, 0.0, 9.81, 0.0, 0.0, 0.0, dt)
+            t += dt
+        for _ in range(25):
+            tracker.step(t, 0.0, 0.30, 9.81 + 2.0, 0.25 * math.sin(15.0 * t), 0.0, 0.0, dt)
+            t += dt
+        for _ in range(280):
+            tracker.step(t, 0.0, 0.15 * math.sin(7.0 * t), 9.81 + 0.01, 0.12 * math.sin(18.0 * t), 0.0, 0.0, dt)
+            t += dt
+        for _ in range(70):
+            tracker.step(t, 0.0, -0.25, 9.81 - 0.80, 0.08 * math.sin(15.0 * t), 0.0, 0.0, dt)
+            t += dt
+        for _ in range(60):
+            tracker.step(t, 0.0, 0.0, 9.81, 0.0, 0.0, 0.0, dt)
+            t += dt
+
+        self.assertEqual(len(tracker.reps), 1)
+        rep = tracker.reps[0]
+        self.assertGreaterEqual(rep["decim_stride"], 2)
+        self.assertLessEqual(len(rep["path_payload"]), 175)
+        ecc_pts = [p for p in rep["path_points"] if p["phase"] == "ecc"]
+        con_pts = [p for p in rep["path_points"] if p["phase"] == "con"]
+        self.assertEqual(len(ecc_pts), 6)
+        self.assertEqual(len(con_pts), 9)
+        self.assertAlmostEqual(ecc_pts[-1]["dx"], con_pts[0]["dx"], delta=0.5,
+                               msg="Halved rep_turnaround_idx must preserve ecc->con turnaround dx continuity")
+
 
 if __name__ == "__main__":
     unittest.main()

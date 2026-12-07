@@ -136,6 +136,82 @@ class VBTKinematicGenerator:
             "grind_velocity": grind_vel
         }
 
+    @staticmethod
+    def generate_curved_bench_profile(ecc_dur=1.0, conc_dur=0.9, curve_peak_cm=6.0,
+                                      tilt_deg=0.0, roll_rate_rad_s=0.0, dt=0.01,
+                                      pause_s=0.0, roll_during_pause=False):
+        """
+        Generates a 6-axis IMU sample stream (ax, ay, az, gx, gy, gz) for a bench press
+        whose horizontal sagittal path curves to curve_peak_cm (negative = toward head,
+        positive = toward feet), even under barbell sleeve roll around X and pitch/roll tilt,
+        with optional bottom chest pause_s.
+        """
+        ecc = VBTKinematicGenerator.generate_eccentric_bell(ecc_dur, -0.45, dt)
+        conc = VBTKinematicGenerator.generate_concentric_bell(conc_dur, 0.55, dt)
+        curve_m = curve_peak_cm * 0.01
+        tilt_rad = math.radians(tilt_deg)
+        imu_samples = []
+
+        if pause_s <= 0.0:
+            total_steps = len(ecc["samples"]) + len(conc["samples"])
+            total_dur = total_steps * dt
+            # Smooth raised cosine dx(t) = curve_m * 0.5 * (1 - cos(2*pi*t/T))
+            omega = (2.0 * math.pi) / total_dur
+            raw_stream = ecc["samples"] + conc["samples"]
+            for idx, s in enumerate(raw_stream):
+                t = idx * dt
+                a_vert_earth = s["a"]
+                a_sag_earth = curve_m * 0.5 * (omega ** 2) * math.cos(omega * t)
+                fz_earth = (9.81 + a_vert_earth) * math.cos(tilt_rad)
+                fx_earth = (9.81 + a_vert_earth) * math.sin(tilt_rad)
+                fy_earth = a_sag_earth
+                phi = roll_rate_rad_s * t
+                c_p = math.cos(phi)
+                s_p = math.sin(phi)
+                imu_samples.append((t, fx_earth, c_p * fy_earth + s_p * fz_earth,
+                                    -s_p * fy_earth + c_p * fz_earth, roll_rate_rad_s, 0.0, 0.0))
+            return imu_samples
+
+        t = 0.0
+        phi = 0.0
+        for idx, s in enumerate(ecc["samples"]):
+            t_rel = idx * dt
+            a_sag_earth = curve_m * 0.5 * ((math.pi / ecc_dur) ** 2) * math.cos(math.pi * t_rel / ecc_dur)
+            fz_earth = (9.81 + s["a"]) * math.cos(tilt_rad)
+            fx_earth = (9.81 + s["a"]) * math.sin(tilt_rad)
+            c_p = math.cos(phi)
+            s_p = math.sin(phi)
+            imu_samples.append((t, fx_earth, c_p * a_sag_earth + s_p * fz_earth,
+                                -s_p * a_sag_earth + c_p * fz_earth, roll_rate_rad_s, 0.0, 0.0))
+            phi += roll_rate_rad_s * dt
+            t += dt
+
+        pause_steps = int(round(pause_s / dt))
+        pause_gx = roll_rate_rad_s if roll_during_pause else 0.0
+        for _ in range(pause_steps):
+            fz_earth = 9.81 * math.cos(tilt_rad)
+            fx_earth = 9.81 * math.sin(tilt_rad)
+            c_p = math.cos(phi)
+            s_p = math.sin(phi)
+            imu_samples.append((t, fx_earth, s_p * fz_earth, c_p * fz_earth, pause_gx, 0.0, 0.0))
+            if roll_during_pause:
+                phi += roll_rate_rad_s * dt
+            t += dt
+
+        for idx, s in enumerate(conc["samples"]):
+            t_rel = idx * dt
+            a_sag_earth = -curve_m * 0.5 * ((math.pi / conc_dur) ** 2) * math.cos(math.pi * t_rel / conc_dur)
+            fz_earth = (9.81 + s["a"]) * math.cos(tilt_rad)
+            fx_earth = (9.81 + s["a"]) * math.sin(tilt_rad)
+            c_p = math.cos(phi)
+            s_p = math.sin(phi)
+            imu_samples.append((t, fx_earth, c_p * a_sag_earth + s_p * fz_earth,
+                                -s_p * a_sag_earth + c_p * fz_earth, roll_rate_rad_s, 0.0, 0.0))
+            phi += roll_rate_rad_s * dt
+            t += dt
+
+        return imu_samples
+
 
 # ═════════════════════════════════════════════════════════════════════════════
 # 2. OBJECTIVE REWARD FUNCTION ORACLE
@@ -424,10 +500,12 @@ class VBTCppSourceAnalyzer:
             ("HORIZ_POS_DECAY" in self.content)
         )
         has_dev_vars = ("max_horiz_dev_cm" in self.content) and ("path_efficiency_pct" in self.content)
-        has_mtu_128 = bool(re.search(r"BLEDevice::setMTU\s*\(\s*128\s*\)", self.content))
+        has_mtu = bool(re.search(r"BLEDevice::setMTU\s*\(\s*(128|247)\s*\)", self.content))
         has_dev_payload = bool(re.search(r"\|\s*DEV:\s*%\.1fcm", self.content))
-        ok = has_ax_h and has_ay_h and has_az_h and has_horiz_constants and has_dev_vars and has_mtu_128 and has_dev_payload
-        return ok, "Horizontal deviation kinematics and BLE DEV payload verified"
+        has_path_char = "beb5483e-36e1-4688-b7f5-ea07361b26aa" in self.content.lower()
+        has_sagittal_proj = ("BARBELL_SHAFT_AXIS_X" in self.content) and ("buildDetrendedPathPayload" in self.content)
+        ok = has_ax_h and has_ay_h and has_az_h and has_horiz_constants and has_dev_vars and has_mtu and has_dev_payload and has_path_char and has_sagittal_proj
+        return ok, "Horizontal deviation kinematics, sagittal path detrending, and BLE PATH/DEV payload verified"
 
 
 # ═════════════════════════════════════════════════════════════════════════════

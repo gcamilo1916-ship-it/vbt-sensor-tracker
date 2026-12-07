@@ -1040,6 +1040,7 @@
       // Listen to custom DOM events (fallback / intra-page)
       window.addEventListener('eros:set_started', (e) => handleSetStarted(e.detail || {}));
       window.addEventListener('eros:rep_recorded', (e) => handleRepRecorded(e.detail || {}));
+      window.addEventListener('eros:rep_path_updated', (e) => handleRepPathUpdated(e.detail || {}));
       window.addEventListener('eros:set_completed', (e) => handleSetCompleted(e.detail || {}));
       window.addEventListener('eros:workout_updated', () => {
         if (isCoachMode) renderFullCoachDashboard();
@@ -2288,10 +2289,10 @@
              role="gridcell"
              tabindex="0"
              aria-selected="${isSelected ? 'true' : 'false'}"
-             aria-label="${ariaDesc}">
+             aria-label="${escapeHtml(ariaDesc)}">
           <span class="coach-cal-day-num">${day}</span>
           ${hasWorkout ? `
-            <span class="coach-cal-workout-tag ${tagClass}">${primaryWorkout.name}${dayHasPr ? goldenPrBadgeHtml(true) : ''}</span>
+            <span class="coach-cal-workout-tag ${tagClass}">${escapeHtml(primaryWorkout.name)}${dayHasPr ? goldenPrBadgeHtml(true) : ''}</span>
             <span class="coach-cal-day-meta">${(primaryWorkout.totalVolumeKg / 1000).toFixed(1)}t • ${primaryWorkout.totalSets}S</span>
           ` : `
             <span class="coach-cal-day-meta">Rest</span>
@@ -2430,6 +2431,7 @@
       if (!bus || typeof bus.on !== 'function' || bus._coachPortalAttached) return;
       bus.on('set:started', handleSetStarted);
       bus.on('rep:recorded', handleRepRecorded);
+      bus.on('rep:path_updated', handleRepPathUpdated);
       bus.on('set:completed', handleSetCompleted);
       bus.on('coach:load_response', handleLoadResponse);
       bus.on('athlete:connect', handleAthleteConnect);
@@ -2513,6 +2515,11 @@
   function handleSetStarted(payload) {
     if (payload && payload.setId && payload.setId === lastProcessedSetId && activeRepsStream.length === 0) return;
     lastProcessedSetId = (payload && payload.setId) ? payload.setId : '';
+    lastProcessedRepKey = '';
+
+    pauseCoachReplay();
+    coachScrubProgress = 1.0;
+    if (elements.barpathScrubber) elements.barpathScrubber.value = '100';
 
     coachSetJustStarted = true;
     activeRepsStream = [];
@@ -2615,13 +2622,14 @@
     lastProcessedRepKey = repKey;
 
     if (!traj && typeof window !== 'undefined' && typeof window.synthesizeRepTrajectory === 'function') {
-      const lift = (currentAthlete && currentAthlete.currentLift) || 'Deadlift';
+      const lift = payload.lift || (currentAthlete && currentAthlete.currentLift) || 'Deadlift';
       const synth = window.synthesizeRepTrajectory(lift, vel, dev, rom);
       traj = synth.points;
     }
 
     const repRpe = payload.rpe != null ? Number(payload.rpe) : 8.0;
     const repObj = {
+      setId: payload.setId || null,
       repNumber: repNum,
       velocity: vel,
       peakVelocity: peakVel,
@@ -2699,9 +2707,70 @@
     renderSquadOverview();
 
     // Render Pills, Velocity Change Graph and Load latest rep trajectory into Coach Bar Path
+    pauseCoachReplay();
+    coachScrubProgress = 1.0;
+    if (elements.barpathScrubber) elements.barpathScrubber.value = '100';
     renderCoachBarpathRepPills();
     loadCoachRepTrajectory(coachActiveReps.length - 1);
     renderCoachVelocityChangeGraph();
+  }
+
+  function handleRepPathUpdated(payload) {
+    if (!payload || !Array.isArray(payload.trajectoryPoints) || payload.trajectoryPoints.length < 2) return;
+    if (!elements.viewCoach) queryElements();
+
+    const targetNum = payload.repNumber;
+    const matchRep = (r) => {
+      if (!r) return false;
+      if (payload.setId && r.setId && r.setId !== payload.setId) return false;
+      return targetNum != null ? r.repNumber === targetNum : false;
+    };
+
+    const computedMaxDev = Math.round(Math.max(0, ...payload.trajectoryPoints.map(pt => Math.abs(Number(pt && pt.dx) || 0))) * 10) / 10;
+    const applyPathPatch = (repTarget) => {
+      if (!repTarget) return;
+      repTarget.trajectoryPoints = payload.trajectoryPoints;
+      if (typeof payload.deviationCm === 'number' && isFinite(payload.deviationCm)) {
+        repTarget.deviationCm = payload.deviationCm;
+      } else if (repTarget.deviationCm == null) {
+        repTarget.deviationCm = computedMaxDev;
+      }
+      if (typeof payload.maxDeviationCm === 'number' && isFinite(payload.maxDeviationCm)) {
+        repTarget.maxDeviationCm = payload.maxDeviationCm;
+      } else if (repTarget.maxDeviationCm == null) {
+        repTarget.maxDeviationCm = computedMaxDev;
+      }
+      if (typeof payload.pathEfficiencyPct === 'number' && isFinite(payload.pathEfficiencyPct)) {
+        repTarget.pathEfficiencyPct = payload.pathEfficiencyPct;
+      }
+    };
+
+    const repIdx = coachActiveReps.findIndex(matchRep);
+    if (repIdx >= 0) {
+      applyPathPatch(coachActiveReps[repIdx]);
+      if (repIdx === 0) coachRep1Trajectory = payload.trajectoryPoints;
+    }
+
+    const streamRep = activeRepsStream.find(matchRep);
+    if (streamRep) {
+      applyPathPatch(streamRep);
+    }
+
+    if (Array.isArray(remoteCompletedSets) && remoteCompletedSets.length > 0) {
+      remoteCompletedSets.forEach(s => {
+        if (!s || (payload.setId && s.setId && s.setId !== payload.setId)) return;
+        if (Array.isArray(s.reps)) {
+          const histRep = s.reps.find(matchRep);
+          if (histRep) applyPathPatch(histRep);
+        }
+      });
+    }
+
+    if (repIdx >= 0 && (coachSelectedRepIdx === repIdx || coachSelectedRepIdx < 0)) {
+      loadCoachRepTrajectory(repIdx);
+    } else {
+      renderCoachBarPathCanvas();
+    }
   }
 
   function handleSetCompleted(payload) {
@@ -3026,6 +3095,7 @@
 
     if (Array.isArray(curSet.reps) && curSet.reps.length > 0) {
       activeRepsStream = curSet.reps.map((r, idx) => ({
+        setId: curSet.setId || r.setId || null,
         repNumber: r.repNumber || idx + 1,
         velocity: r.velocity || 0,
         peakVelocity: r.peakVelocity || (r.velocity ? r.velocity * 1.25 : 0),
@@ -3033,7 +3103,7 @@
         lossPercent: r.lossPercent || 0,
         rpe: r.rpe || 8.0,
         deviationCm: r.deviationCm,
-        maxDeviationCm: r.maxDeviationCm || r.deviationCm,
+        maxDeviationCm: (typeof r.maxDeviationCm === 'number' && isFinite(r.maxDeviationCm)) ? r.maxDeviationCm : r.deviationCm,
         pathEfficiencyPct: r.pathEfficiencyPct,
         trajectoryPoints: r.trajectoryPoints
       }));
@@ -3061,9 +3131,10 @@
     elements.repsStream.innerHTML = activeRepsStream.map((rep, idx) => {
       const isCutoff = rep.lossPercent >= 20.0;
       const isSelected = (idx === coachSelectedRepIdx);
+      const safeRepNum = escapeHtml(String(Number(rep.repNumber) || (idx + 1)));
       return `
-        <div class="coach-rep-stream-pill ${isCutoff ? 'cutoff-alert' : ''} ${isSelected ? 'active' : ''}" data-rep-idx="${idx}" data-prep-tooltip-key="coach_rep_stream_pill" role="button" tabindex="0" aria-label="Select Rep ${rep.repNumber}">
-          <span class="rep-num">R${rep.repNumber}:</span>
+        <div class="coach-rep-stream-pill ${isCutoff ? 'cutoff-alert' : ''} ${isSelected ? 'active' : ''}" data-rep-idx="${idx}" data-prep-tooltip-key="coach_rep_stream_pill" role="button" tabindex="0" aria-label="Select Rep ${safeRepNum}">
+          <span class="rep-num">R${safeRepNum}:</span>
           <span class="rep-vel">${rep.velocity.toFixed(2)} m/s</span>
           <span class="rep-loss">(${rep.lossPercent > 0 ? '-' : ''}${rep.lossPercent.toFixed(1)}%)</span>
         </div>
@@ -3553,6 +3624,12 @@
     renderCoachVelocityChangeGraph();
   }
 
+  function resolveTrajectoryMaxRom(pts) {
+    if (!Array.isArray(pts) || pts.length === 0) return 1.0;
+    const isNorm = pts.every(p => (Number(p && p.y) || 0) <= 1.5);
+    return isNorm ? 1.0 : Math.max(1.0, ...pts.map(p => Number(p && p.y) || 0));
+  }
+
   function renderCoachBarPathCanvas() {
     if (!elements.barpathCanvas) queryElements();
     const canvas = elements.barpathCanvas;
@@ -3562,8 +3639,15 @@
     ctx.clearRect(0, 0, w, h);
 
     const pts = coachActiveTrajectory;
-    const maxAbsDx = (pts && pts.length)
-      ? Math.max(2.0, ...pts.map(pt => Math.abs(Number(pt && pt.dx) || 0)))
+    const hasGhostTrail = Boolean(
+      coachCanvasMode === 'PATH' &&
+      coachRep1Trajectory &&
+      coachRep1Trajectory.length > 1 &&
+      coachSelectedRepIdx > 0
+    );
+    const dxSource = hasGhostTrail ? (pts || []).concat(coachRep1Trajectory) : (pts || []);
+    const maxAbsDx = dxSource.length
+      ? Math.max(2.0, ...dxSource.map(pt => Math.abs(Number(pt && pt.dx) || 0)))
       : 2.0;
     const cmRange = Math.max(4.5, maxAbsDx + 0.8);
     const scaleX = Math.min(24, Math.max(6, (w / 2 - 12) / cmRange));
@@ -3610,16 +3694,16 @@
       if (typeof ctx.setLineDash === 'function') ctx.setLineDash([]);
 
       // Rep 1 Ghost Trail (dashed) if inspecting rep > 1
-      if (coachRep1Trajectory && coachRep1Trajectory.length > 1 && coachSelectedRepIdx > 0) {
+      if (hasGhostTrail) {
         ctx.beginPath();
         ctx.strokeStyle = 'rgba(255, 255, 255, 0.20)';
         ctx.lineWidth = 1.5;
         if (typeof ctx.setLineDash === 'function') ctx.setLineDash([4, 4]);
-        const maxRom1 = coachRep1Trajectory[coachRep1Trajectory.length - 1]?.y || 54.0;
+        const maxRom1 = resolveTrajectoryMaxRom(coachRep1Trajectory);
         coachRep1Trajectory.forEach((pt, i) => {
-          const ptRom = (pt.y != null) ? pt.y : 0;
+          const ptRom = (pt && pt.y != null) ? (Number(pt.y) || 0) : 0;
           const pct = maxRom1 > 0 ? Math.max(0, Math.min(1, ptRom / maxRom1)) : i / (coachRep1Trajectory.length - 1);
-          const px = mapX(pt.dx);
+          const px = mapX(pt && pt.dx);
           const py = botY - pct * travelY;
           if (i === 0) ctx.moveTo(px, py);
           else ctx.lineTo(px, py);
@@ -3631,15 +3715,19 @@
       if (pts && pts.length > 1) {
         const totalPts = pts.length;
         const visiblePtsCount = Math.max(2, Math.min(totalPts, Math.ceil(coachScrubProgress * totalPts)));
-        const maxRom = pts[totalPts - 1]?.y || 54.0;
+        const maxRom = resolveTrajectoryMaxRom(pts);
         const currentRep = (coachSelectedRepIdx >= 0 && coachActiveReps[coachSelectedRepIdx]) ? coachActiveReps[coachSelectedRepIdx] : {};
         const maxSetMean = coachActiveReps.length > 0 ? Math.max(...coachActiveReps.map(r => Number(r && r.velocity) || 0)) : 0;
         const baseDiff = computeCoachRepDifficulty(currentRep, Math.max(1, coachSelectedRepIdx + 1), maxSetMean);
+        const conPts = pts.filter(p => p && p.phase !== 'ecc');
 
         const segColorForPoint = (pt, idx) => {
-          const drift = Math.abs(pt.dx || 0);
+          const drift = Math.abs((pt && pt.dx) || 0);
           const driftFactor = drift > 3.5 ? 1.0 : (drift > 2.0 ? 0.65 : (drift / 4.5));
-          const romP = totalPts > 1 ? idx / (totalPts - 1) : 1.0;
+          const conIdx = conPts.indexOf(pt);
+          const denom = Math.max(1, (conPts.length ? conPts.length : totalPts) - 1);
+          const effIdx = conIdx >= 0 ? conIdx : idx;
+          const romP = Math.max(0, Math.min(1, effIdx / denom));
           const intensity = Math.max(driftFactor, Math.min(1, baseDiff * (0.4 + 0.65 * romP)));
           return getCoachExertionRgb(intensity);
         };
@@ -3647,40 +3735,50 @@
         for (let i = 1; i < visiblePtsCount; i++) {
           const pPrev = pts[i - 1];
           const pCur = pts[i];
-          const pctPrev = maxRom > 0 ? Math.max(0, Math.min(1, (pPrev.y || 0) / maxRom)) : (i - 1) / (totalPts - 1);
-          const pctCur = maxRom > 0 ? Math.max(0, Math.min(1, (pCur.y || 0) / maxRom)) : i / (totalPts - 1);
+          const pctPrev = maxRom > 0 ? Math.max(0, Math.min(1, (Number(pPrev && pPrev.y) || 0) / maxRom)) : (i - 1) / (totalPts - 1);
+          const pctCur = maxRom > 0 ? Math.max(0, Math.min(1, (Number(pCur && pCur.y) || 0) / maxRom)) : i / (totalPts - 1);
 
-          const x1 = mapX(pPrev.dx);
+          const x1 = mapX(pPrev && pPrev.dx);
           const y1 = botY - pctPrev * travelY;
-          const x2 = mapX(pCur.dx);
+          const x2 = mapX(pCur && pCur.dx);
           const y2 = botY - pctCur * travelY;
-          const rgb = segColorForPoint(pCur, i);
 
           ctx.beginPath();
-          ctx.strokeStyle = rgb.css;
-          ctx.lineWidth = 2.75;
+          if (pCur && pCur.phase === 'ecc') {
+            ctx.strokeStyle = 'rgba(255, 255, 255, 0.32)';
+            ctx.lineWidth = 1.75;
+            if (typeof ctx.setLineDash === 'function') ctx.setLineDash([3, 3]);
+          } else {
+            const rgb = segColorForPoint(pCur, i);
+            ctx.strokeStyle = rgb.css;
+            ctx.lineWidth = 2.75;
+            if (typeof ctx.setLineDash === 'function') ctx.setLineDash([]);
+          }
           ctx.lineCap = 'round';
           ctx.lineJoin = 'round';
           ctx.moveTo(x1, y1);
           ctx.lineTo(x2, y2);
           ctx.stroke();
         }
+        if (typeof ctx.setLineDash === 'function') ctx.setLineDash([]);
 
         // Turnaround inflection ring
-        if (coachScrubProgress >= 0.45) {
-          const turnPt = pts[0];
-          const turnPct = maxRom > 0 ? Math.max(0, Math.min(1, (turnPt.y || 0) / maxRom)) : 0;
+        const firstConIdx = pts.findIndex(p => p && p.phase === 'con');
+        const turnIdx = firstConIdx >= 0 ? firstConIdx : 0;
+        if (coachScrubProgress >= 0.35 && (visiblePtsCount - 1) >= turnIdx) {
+          const turnPt = pts[turnIdx];
+          const turnPct = maxRom > 0 ? Math.max(0, Math.min(1, (Number(turnPt && turnPt.y) || 0) / maxRom)) : 0;
           ctx.beginPath();
           ctx.strokeStyle = 'rgba(255, 255, 255, 0.55)';
           ctx.lineWidth = 1.25;
-          ctx.arc(mapX(turnPt.dx), botY - turnPct * travelY, 6, 0, Math.PI * 2);
+          ctx.arc(mapX(turnPt && turnPt.dx), botY - turnPct * travelY, 6, 0, Math.PI * 2);
           ctx.stroke();
         }
 
         // Barbell Puck at current scrub point
         const curPt = pts[visiblePtsCount - 1];
-        const curPct = maxRom > 0 ? Math.max(0, Math.min(1, (curPt.y || 0) / maxRom)) : (visiblePtsCount - 1) / (totalPts - 1);
-        const puckX = mapX(curPt.dx);
+        const curPct = maxRom > 0 ? Math.max(0, Math.min(1, (Number(curPt && curPt.y) || 0) / maxRom)) : (visiblePtsCount - 1) / (totalPts - 1);
+        const puckX = mapX(curPt && curPt.dx);
         const puckY = botY - curPct * travelY;
         const puckRgb = segColorForPoint(curPt, visiblePtsCount - 1);
 
@@ -3723,11 +3821,14 @@
       ctx.lineTo(w - 20, botY);
       ctx.stroke();
 
-      if (pts && pts.length > 1) {
-        const totalPts = pts.length;
+      const conPts = (pts && pts.length) ? pts.filter(p => p && p.phase !== 'ecc') : [];
+      const hasEcc = (pts && pts.length) ? pts.some(p => p && p.phase === 'ecc') : false;
+      const velPts = conPts.length >= 2 ? conPts : (hasEcc ? [] : (pts || []));
+      if (velPts.length > 1) {
+        const totalPts = velPts.length;
         const visiblePtsCount = Math.max(2, Math.min(totalPts, Math.ceil(coachScrubProgress * totalPts)));
-        const maxRom = pts[totalPts - 1]?.y || 54.0;
-        const maxV = 1.2;
+        const maxRom = resolveTrajectoryMaxRom(velPts);
+        const maxV = Math.max(1.2, ...velPts.map(p => Number(p && p.v) || 0));
 
         ctx.beginPath();
         ctx.strokeStyle = '#00E5FF';
@@ -3735,9 +3836,9 @@
         ctx.lineCap = 'round';
 
         for (let i = 0; i < visiblePtsCount; i++) {
-          const pt = pts[i];
-          const pct = maxRom > 0 ? (pt.y || 0) / maxRom : i / (totalPts - 1);
-          const vel = Math.min(maxV, Math.max(0, pt.v || 0));
+          const pt = velPts[i];
+          const pct = maxRom > 0 ? Math.max(0, Math.min(1, (Number(pt && pt.y) || 0) / maxRom)) : i / (totalPts - 1);
+          const vel = Math.min(maxV, Math.max(0, Number(pt && pt.v) || 0));
           const px = 35 + (vel / maxV) * (w - 60);
           const py = botY - pct * travelY;
           if (i === 0) ctx.moveTo(px, py);
@@ -3745,9 +3846,9 @@
         }
         ctx.stroke();
 
-        const curPt = pts[visiblePtsCount - 1];
-        const curPct = maxRom > 0 ? (curPt.y || 0) / maxRom : (visiblePtsCount - 1) / (totalPts - 1);
-        const curV = Math.min(maxV, Math.max(0, curPt.v || 0));
+        const curPt = velPts[visiblePtsCount - 1];
+        const curPct = maxRom > 0 ? Math.max(0, Math.min(1, (Number(curPt && curPt.y) || 0) / maxRom)) : (visiblePtsCount - 1) / (totalPts - 1);
+        const curV = Math.min(maxV, Math.max(0, Number(curPt && curPt.v) || 0));
         const puckX = 35 + (curV / maxV) * (w - 60);
         const puckY = botY - curPct * travelY;
 
@@ -4130,9 +4231,17 @@
       const synth = window.synthesizeRepTrajectory(lift, rep.velocity || 0.6, rep.deviationCm, rep.rom || 54.0);
       coachActiveTrajectory = synth.points;
     }
+    if (repIdx === 0 && Array.isArray(coachActiveTrajectory) && coachActiveTrajectory.length > 1) {
+      coachRep1Trajectory = coachActiveTrajectory;
+    }
 
-    const maxDev = (typeof rep.maxDeviationCm === 'number') ? rep.maxDeviationCm : (rep.deviationCm || 0);
-    const eff = (typeof rep.pathEfficiencyPct === 'number') ? rep.pathEfficiencyPct : 100.0;
+    const fallbackMaxDev = Array.isArray(coachActiveTrajectory) && coachActiveTrajectory.length > 0
+      ? Math.round(Math.max(0, ...coachActiveTrajectory.map(p => Math.abs(Number(p && p.dx) || 0))) * 10) / 10
+      : 0;
+    const maxDev = (typeof rep.maxDeviationCm === 'number' && isFinite(rep.maxDeviationCm))
+      ? rep.maxDeviationCm
+      : ((typeof rep.deviationCm === 'number' && isFinite(rep.deviationCm)) ? rep.deviationCm : fallbackMaxDev);
+    const eff = (typeof rep.pathEfficiencyPct === 'number' && isFinite(rep.pathEfficiencyPct)) ? rep.pathEfficiencyPct : 100.0;
     if (elements.devSummary) {
       elements.devSummary.textContent = `Max Dev: ${maxDev >= 0 ? '+' : ''}${maxDev.toFixed(1)} cm • Eff: ${eff.toFixed(1)}%`;
     }
@@ -4236,11 +4345,14 @@
       container.innerHTML = '';
       return;
     }
-    container.innerHTML = coachActiveReps.map((r, idx) => `
-      <button type="button" class="coach-barpath-rep-pill ${idx === coachSelectedRepIdx ? 'active' : ''}" data-rep-idx="${idx}" data-prep-tooltip-key="coach_barpath_rep_pill" aria-label="Select Rep ${r.repNumber || idx + 1}">
-        R${r.repNumber || idx + 1}
+    container.innerHTML = coachActiveReps.map((r, idx) => {
+      const safeRepNum = escapeHtml(String(Number(r.repNumber) || (idx + 1)));
+      return `
+      <button type="button" class="coach-barpath-rep-pill ${idx === coachSelectedRepIdx ? 'active' : ''}" data-rep-idx="${idx}" data-prep-tooltip-key="coach_barpath_rep_pill" aria-label="Select Rep ${safeRepNum}">
+        R${safeRepNum}
       </button>
-    `).join('');
+    `;
+    }).join('');
 
     container.querySelectorAll('.coach-barpath-rep-pill').forEach(btn => {
       btn.addEventListener('click', () => {
@@ -4280,6 +4392,7 @@
     }
 
     coachActiveReps = repsList.map((r, idx) => ({
+      setId: targetSet.setId || r.setId || null,
       repNumber: r.repNumber || idx + 1,
       velocity: r.velocity || 0,
       peakVelocity: r.peakVelocity || (r.velocity ? r.velocity * 1.25 : 0),
@@ -4287,7 +4400,7 @@
       lossPercent: r.lossPercent || 0,
       rpe: r.rpe || targetSet.avgRpe || 8.0,
       deviationCm: r.deviationCm,
-      maxDeviationCm: r.maxDeviationCm || r.deviationCm,
+      maxDeviationCm: (typeof r.maxDeviationCm === 'number' && isFinite(r.maxDeviationCm)) ? r.maxDeviationCm : r.deviationCm,
       pathEfficiencyPct: r.pathEfficiencyPct,
       trajectoryPoints: r.trajectoryPoints
     }));
@@ -4299,6 +4412,8 @@
     }
 
     coachSetJustStarted = false;
+    coachScrubProgress = 1.0;
+    if (elements.barpathScrubber) elements.barpathScrubber.value = '100';
     renderCoachBarpathRepPills();
     loadCoachRepTrajectory(0);
     playCoachReplay();
@@ -4679,17 +4794,27 @@
       window.recordRepetition = function (repData) {
         const res = origRecord.apply(this, arguments);
         const safeSet = getSafeActiveSet();
+        const lastRep = (safeSet && Array.isArray(safeSet.reps) && safeSet.reps.length > 0)
+          ? safeSet.reps[safeSet.reps.length - 1]
+          : null;
+        const vel = repData ? repData.velocity : 0;
         const payload = {
           setId: safeSet ? safeSet.setId : '',
           setNumber: safeSet ? safeSet.setNumber : 1,
           repNumber: safeSet && safeSet.reps ? safeSet.reps.length : 1,
-          velocity: repData ? repData.velocity : 0,
-          peakVelocity: repData ? repData.velocity * 1.25 : 0,
-          rom: 54.0,
+          velocity: vel,
+          peakVelocity: (lastRep && typeof lastRep.peakVelocity === 'number') ? lastRep.peakVelocity : (vel * 1.25),
+          rom: (lastRep && typeof lastRep.rom === 'number') ? lastRep.rom : 54.0,
           rpe: repData ? repData.rpe : 8.0,
           lossPercent: safeSet ? safeSet.velocityLossPct : 0,
           timestamp: Date.now()
         };
+        if (lastRep) {
+          if (typeof lastRep.deviationCm === 'number') payload.deviationCm = lastRep.deviationCm;
+          if (typeof lastRep.maxDeviationCm === 'number') payload.maxDeviationCm = lastRep.maxDeviationCm;
+          if (typeof lastRep.pathEfficiencyPct === 'number') payload.pathEfficiencyPct = lastRep.pathEfficiencyPct;
+          if (Array.isArray(lastRep.trajectoryPoints)) payload.trajectoryPoints = lastRep.trajectoryPoints;
+        }
         if (window.ErosSyncBus && typeof window.ErosSyncBus.emit === 'function') {
           window.ErosSyncBus.emit('rep:recorded', payload);
         } else {
@@ -7620,8 +7745,13 @@
     formatCanonicalWorkoutName,
     classifyBryanMannZone,
     sendCoachPrescription,
+    resolveTrajectoryMaxRom,
     renderCoachBarPathCanvas,
     renderCoachVelocityChangeGraph,
+    handleSetStarted,
+    handleRepRecorded,
+    handleRepPathUpdated,
+    handleSetCompleted,
     playCoachReplay,
     pauseCoachReplay,
     toggleCoachReplay,

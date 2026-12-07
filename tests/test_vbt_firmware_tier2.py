@@ -438,6 +438,168 @@ class TestVBTFirmwareTier2Boundaries(unittest.TestCase):
         self.assertGreater(tracker.reps[0]["max_horiz_dev_cm"], ecc_dev_cm + 1.5, "Concentric hip-shift must be captured above eccentric baseline")
         self.assertLessEqual(tracker.reps[0]["max_horiz_dev_cm"], 50.0)
 
+    def test_b25_01_signed_bench_curve_discrimination_under_roll_and_tilt(self):
+        """B25: Bench curves (-6cm vs +6cm) must remain opposite in sign even under 5-deg tilt and barbell sleeve roll."""
+        from tests.vbt_test_fixtures import VBTKinematicGenerator
+
+        def run_curve(curve_cm):
+            stream = VBTKinematicGenerator.generate_curved_bench_profile(
+                ecc_dur=1.0, conc_dur=0.9, curve_peak_cm=curve_cm,
+                tilt_deg=5.0, roll_rate_rad_s=0.45, dt=0.01
+            )
+            tilt_rad = math.radians(5.0)
+            tracker = RobustVBTTracker(initial_baseline=9.81)
+            tracker.filter.init_from_gravity(9.81 * math.sin(tilt_rad), 0.0, 9.81 * math.cos(tilt_rad))
+            for t, ax, ay, az, gx, gy, gz in stream:
+                tracker.step(t, ax, ay, az, gx, gy, gz, 0.01)
+            # Final stationary hold to close lockout
+            last_t = stream[-1][0]
+            last_phi = 0.45 * last_t
+            gx_end = 9.81 * math.sin(tilt_rad)
+            gy_end = 9.81 * math.cos(tilt_rad) * math.sin(last_phi)
+            gz_end = 9.81 * math.cos(tilt_rad) * math.cos(last_phi)
+            for k in range(1, 55):
+                tracker.step(last_t + k * 0.01, gx_end, gy_end, gz_end, 0.0, 0.0, 0.0, 0.01)
+            return tracker
+
+        tr_neg = run_curve(-6.0)
+        tr_pos = run_curve(+6.0)
+        self.assertEqual(len(tr_neg.reps), 1)
+        self.assertEqual(len(tr_pos.reps), 1)
+
+        pts_neg = tr_neg.reps[0]["path_points"]
+        pts_pos = tr_pos.reps[0]["path_points"]
+        min_dx_neg = min(p["dx"] for p in pts_neg)
+        max_dx_pos = max(p["dx"] for p in pts_pos)
+
+        self.assertLess(min_dx_neg, -1.0, f"Expected negative J-curve dx < -1.0 cm, got {min_dx_neg}")
+        self.assertGreater(max_dx_pos, 1.0, f"Expected positive curve dx > +1.0 cm, got {max_dx_pos}")
+        self.assertTrue(tr_neg.reps[0]["path_payload"].startswith("PATH|E:"))
+        self.assertIn("|C:", tr_neg.reps[0]["path_payload"])
+
+    def test_b25_02_paused_bench_8cm_opposite_curves_tilt_and_45dps_roll(self):
+        """B25.2: Discriminate -8cm J-curve vs +8cm forward flare under 5-deg tilt, 45 deg/s sleeve roll, and 2.5s chest pause."""
+        roll_rate = math.radians(45.0)
+        tilt_deg = 5.0
+        tilt_rad = math.radians(tilt_deg)
+
+        def run_paused_curve(curve_cm, roll_during_pause):
+            stream = VBTKinematicGenerator.generate_curved_bench_profile(
+                ecc_dur=1.0, conc_dur=0.9, curve_peak_cm=curve_cm,
+                tilt_deg=tilt_deg, roll_rate_rad_s=roll_rate, dt=0.01,
+                pause_s=2.5, roll_during_pause=roll_during_pause
+            )
+            tracker = RobustVBTTracker(initial_baseline=9.81)
+            tracker.filter.init_from_gravity(9.81 * math.sin(tilt_rad), 0.0, 9.81 * math.cos(tilt_rad))
+            for t, ax, ay, az, gx, gy, gz in stream:
+                tracker.step(t, ax, ay, az, gx, gy, gz, 0.01)
+            last_t = stream[-1][0]
+            active_roll_dur = (1.0 + 0.9 + (2.5 if roll_during_pause else 0.0))
+            last_phi = roll_rate * active_roll_dur
+            gx_end = 9.81 * math.sin(tilt_rad)
+            gy_end = 9.81 * math.cos(tilt_rad) * math.sin(last_phi)
+            gz_end = 9.81 * math.cos(tilt_rad) * math.cos(last_phi)
+            for k in range(1, 55):
+                tracker.step(last_t + k * 0.01, gx_end, gy_end, gz_end, 0.0, 0.0, 0.0, 0.01)
+            return tracker
+
+        for roll_during_pause in (False, True):
+            tr_neg = run_paused_curve(-8.0, roll_during_pause)
+            tr_pos = run_paused_curve(+8.0, roll_during_pause)
+            self.assertEqual(len(tr_neg.reps), 1, f"Expected 1 rep for -8cm (roll_during_pause={roll_during_pause})")
+            self.assertEqual(len(tr_pos.reps), 1, f"Expected 1 rep for +8cm (roll_during_pause={roll_during_pause})")
+
+            pts_neg = tr_neg.reps[0]["path_points"]
+            pts_pos = tr_pos.reps[0]["path_points"]
+            min_dx_neg = min(p["dx"] for p in pts_neg)
+            max_dx_pos = max(p["dx"] for p in pts_pos)
+
+            self.assertLess(min_dx_neg, -4.0, f"Expected negative J-curve dx < -4.0 cm, got {min_dx_neg}")
+            self.assertGreater(max_dx_pos, 4.0, f"Expected positive flare dx > +4.0 cm, got {max_dx_pos}")
+            self.assertLessEqual(len(tr_neg.reps[0]["path_payload"]), 175)
+            self.assertLessEqual(len(tr_pos.reps[0]["path_payload"]), 175)
+
+    def test_b26_01_over_6s_grinder_2to1_decimation_bounds(self):
+        """B26: >6s slow grinder rep (>600 samples) triggers 2:1 buffer decimation cleanly with full stroke capture."""
+        self.assertIn("foldRepBuffer2to1", self.analyzer.content)
+        self.assertIn("rep_sample_dt_s", self.analyzer.content)
+        self.assertIn("0.5f * (rep_buf_asag[startIdx + k - 1] + rep_buf_asag[startIdx + k]) * seg_dt", self.analyzer.content)
+
+        tracker = RobustVBTTracker(initial_baseline=9.81)
+        tracker.filter.init_from_gravity(0.0, 0.0, 9.81)
+        dt = 0.01
+        t = 0.0
+
+        # 1.2s eccentric + 2.5s bottom pause + 3.75s slow concentric grinder = 7.45s (> 740 samples > 600)
+        for av, gr in make_bell_profile(1.2, 0.45, is_downward=True):
+            tracker.step(t, 0.0, -0.30, 9.81 + av, gr, 0.0, 0.0, dt)
+            t += dt
+        for _ in range(250):
+            tracker.step(t, 0.0, 0.0, 9.81, 0.0, 0.0, 0.0, dt)
+            t += dt
+        for _ in range(25):
+            tracker.step(t, 0.0, 0.40, 9.81 + 2.0, 0.25 * math.sin(15.0 * t), 0.0, 0.0, dt)
+            t += dt
+        for _ in range(280):
+            tracker.step(t, 0.0, 0.20 * math.sin(8.0 * t), 9.81 + 0.01, 0.12 * math.sin(20.0 * t), 0.0, 0.0, dt)
+            t += dt
+        for _ in range(70):
+            tracker.step(t, 0.0, -0.30, 9.81 - 0.80, 0.08 * math.sin(15.0 * t), 0.0, 0.0, dt)
+            t += dt
+        for _ in range(60):
+            tracker.step(t, 0.0, 0.0, 9.81, 0.0, 0.0, 0.0, dt)
+            t += dt
+
+        self.assertEqual(len(tracker.reps), 1, "Grinder >6s must complete cleanly as 1 rep")
+        rep = tracker.reps[0]
+        self.assertGreaterEqual(rep["decim_stride"], 2, "Buffer >600 samples must trigger 2:1 decimation")
+        self.assertAlmostEqual(rep["sample_dt_s"], 0.02, delta=1e-6)
+        self.assertLessEqual(rep["buf_count"], 600)
+        self.assertGreater(rep["disp"], 0.50, "Full concentric stroke must be captured up to lockout")
+        self.assertLessEqual(len(rep["path_payload"]), 175)
+        ecc_pts = [p for p in rep["path_points"] if p["phase"] == "ecc"]
+        con_pts = [p for p in rep["path_points"] if p["phase"] == "con"]
+        self.assertEqual(len(ecc_pts), 6)
+        self.assertEqual(len(con_pts), 9)
+        self.assertEqual(con_pts[-1]["y"], 1.0)
+
+    def test_b27_01_deadlift_concentric_only_path_and_ios_mtu_ceiling(self):
+        """B27: Deadlift concentric-only pull emits PATH|E:|C:... format and obeys <= 175B iOS MTU ceiling."""
+        tracker = RobustVBTTracker(initial_baseline=9.81)
+        tracker.filter.init_from_gravity(0.0, 0.0, 9.81)
+        dt = 0.01
+        t = 0.0
+
+        # 0.5s motionless floor setup
+        for _ in range(50):
+            tracker.step(t, 0.0, 0.0, 9.81, 0.0, 0.0, 0.0, dt)
+            t += dt
+
+        # Concentric-only deadlift pull with forward/back sagittal bar shift
+        conc = VBTKinematicGenerator.generate_concentric_bell(duration_s=1.1, v_peak=0.65, dt=dt)
+        for idx, s in enumerate(conc["samples"]):
+            a_sag = 1.1 * math.sin(2.0 * math.pi * (idx / len(conc["samples"])))
+            tracker.step(t, 0.0, a_sag, 9.81 + s["a"], 0.04, 0.0, 0.0, dt)
+            t += dt
+
+        # Lockout hold
+        for _ in range(50):
+            tracker.step(t, 0.0, 0.0, 9.81, 0.0, 0.0, 0.0, dt)
+            t += dt
+
+        self.assertEqual(len(tracker.reps), 1)
+        rep = tracker.reps[0]
+        payload = rep["path_payload"]
+        self.assertTrue(payload.startswith("PATH|E:|C:"), f"Deadlift must emit concentric-only PATH|E:|C:..., got {payload}")
+        self.assertLessEqual(len(payload), 175, f"PATH payload {len(payload)}B exceeds 175B iOS ATT ceiling")
+
+        ecc_pts = [p for p in rep["path_points"] if p["phase"] == "ecc"]
+        con_pts = [p for p in rep["path_points"] if p["phase"] == "con"]
+        self.assertEqual(len(ecc_pts), 0)
+        self.assertEqual(len(con_pts), 9)
+        self.assertEqual(con_pts[0]["y"], 0.0)
+        self.assertEqual(con_pts[-1]["y"], 1.0)
+
 
 if __name__ == "__main__":
     unittest.main()

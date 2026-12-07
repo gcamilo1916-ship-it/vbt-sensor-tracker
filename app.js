@@ -6,14 +6,16 @@
  */
 
 // ── Bluetooth Specifications (matching vbt_architecture.md) ──
-const SERVICE_UUID            = '4fafc201-1fb5-459e-8fcc-c5c9c331914b';
-const CHARACTERISTIC_UUID     = 'beb5483e-36e1-4688-b7f5-ea07361b26a8'; // Data: Notify, Read
-const CMD_CHARACTERISTIC_UUID = '5a7d3c90-951d-444a-8f5b-11c500732890'; // Commands: Write
+const SERVICE_UUID              = '4fafc201-1fb5-459e-8fcc-c5c9c331914b';
+const CHARACTERISTIC_UUID       = 'beb5483e-36e1-4688-b7f5-ea07361b26a8'; // Data: Notify, Read
+const CMD_CHARACTERISTIC_UUID   = '5a7d3c90-951d-444a-8f5b-11c500732890'; // Commands: Write
 // Internal advertising name used only by the browser device filter (never displayed).
 const DEVICE_NAME             = 'VBT_Tracker';
 const STORAGE_KEY             = 'vbt_workouts_v1';
 const PR_STORAGE_KEY          = 'vbt_pr_data_v1';
 const WEIGHT_STORAGE_KEY      = 'vbt_last_lift_weights_v1';
+const PATH_CHARACTERISTIC_UUID  = 'beb5483e-36e1-4688-b7f5-ea07361b26aa'; // Trajectory Path: Notify
+const PATH_MIRROR_STORAGE_KEY   = 'eros_path_mirror';
 
 // ── DOM References ──
 // Header & Master Workout Controls
@@ -211,9 +213,20 @@ const bottomGlassNav    = document.querySelector('.bottom-glass-nav');
 let currentTabTarget    = 'live';
 
 // ── Application State ──
-let bleDevice          = null;
-let dataCharacteristic = null;
-let cmdCharacteristic  = null;
+let bleDevice                 = null;
+let dataCharacteristic        = null;
+let cmdCharacteristic         = null;
+let pathCharacteristic        = null;
+let pendingMeasuredTrajectory = null;
+
+function getPathMirrorSign() {
+  try {
+    if (typeof localStorage !== 'undefined' && localStorage.getItem(PATH_MIRROR_STORAGE_KEY) === '-1') {
+      return -1;
+    }
+  } catch (_) {}
+  return 1;
+}
 
 let currentLift        = 'Deadlift';
 let workoutTimerId     = null;
@@ -1477,6 +1490,10 @@ function startNewSet(lift = currentLift) {
   activeWorkout.sets.push(newSet);
   activeSet = newSet;
   lastReplayableSet = newSet;
+  currentReplayRepIdx = 0;
+  if (typeof window !== 'undefined') {
+    window._lastRepTrajectory = null;
+  }
   if (activeWorkout) {
     activeWorkout.name = formatWorkoutTitle(activeWorkout);
   }
@@ -1588,6 +1605,9 @@ function endActiveSet() {
   const completedSetForCelebration = Object.assign({}, activeSet);
   lastReplayableSet = activeSet;
   activeSet = null;
+  if (typeof window !== 'undefined') {
+    window._lastRepTrajectory = null;
+  }
 
   // ── Inter-Set Rest Stopwatch & Smart Target Countdown (R2 & Phase 6)
   stopActiveSetTimer();
@@ -1774,6 +1794,43 @@ if (typeof window !== 'undefined') {
 }
 
 /**
+ * Computes bar-path straightness efficiency percentage over a full trajectory.
+ */
+function computeTrajectoryEfficiency(points, romCm = 50.0) {
+  if (!Array.isArray(points) || points.length < 2) return 100.0;
+  const rom = Math.max(20.0, Number(romCm) || 50.0);
+  let actualPathLen = 0.0;
+  let hasEcc = false;
+  for (let i = 0; i < points.length; i++) {
+    if (points[i] && points[i].phase === 'ecc') hasEcc = true;
+    if (i > 0) {
+      const y0 = Number(points[i - 1] && points[i - 1].y) || 0;
+      const y1 = Number(points[i] && points[i].y) || 0;
+      const normY0 = y0 > 1.5 ? (y0 / rom) : y0;
+      const normY1 = y1 > 1.5 ? (y1 / rom) : y1;
+      const dy = Math.abs(normY1 - normY0) * rom;
+      const ddx = (Number(points[i] && points[i].dx) || 0) - (Number(points[i - 1] && points[i - 1].dx) || 0);
+      actualPathLen += Math.sqrt(dy * dy + ddx * ddx);
+    }
+  }
+  const totalVert = hasEcc ? (2.0 * rom) : rom;
+  return Math.min(100.0, Math.round((totalVert / (actualPathLen || totalVert)) * 1000) / 10);
+}
+
+/**
+ * Applies sleeve orientation sign (+1 right, -1 left) to measured trajectory points in place.
+ */
+function applyMirrorToTrajectoryPoints(points, sign = getPathMirrorSign()) {
+  if (!Array.isArray(points)) return;
+  const mirror = sign < 0 ? -1 : 1;
+  points.forEach(pt => {
+    if (pt && typeof pt.rawDx === 'number' && Number.isFinite(pt.rawDx)) {
+      pt.dx = Math.round(pt.rawDx * mirror * 10) / 10;
+    }
+  });
+}
+
+/**
  * Pushes an ingested repetition into the active set hierarchy
  */
 function recordRepetition({ lift, velocity, rpe, deviationCm = null, trajectoryPoints = null, peakVelocity = null }) {
@@ -1816,13 +1873,36 @@ function recordRepetition({ lift, velocity, rpe, deviationCm = null, trajectoryP
 
   // Synthesize or attach trajectory points and kinematic metrics
   const romVal = (activeSet && typeof activeSet.rom === 'number') ? activeSet.rom : 50.0;
+  let measuredTraj = null;
+  if (!Array.isArray(trajectoryPoints) || trajectoryPoints.length === 0) {
+    if (pendingMeasuredTrajectory && (Date.now() - pendingMeasuredTrajectory.receivedAt) < 2500) {
+      measuredTraj = pendingMeasuredTrajectory.parsed;
+      pendingMeasuredTrajectory = null;
+    }
+  }
   const synth = synthesizeRepTrajectory(repLift, velocity, repObj.deviationCm, romVal);
-  repObj.trajectoryPoints = (Array.isArray(trajectoryPoints) && trajectoryPoints.length > 0) ? trajectoryPoints : synth.points;
-  repObj.maxDeviationCm = synth.maxDeviationCm;
+  if (Array.isArray(trajectoryPoints) && trajectoryPoints.length > 0) {
+    applyMirrorToTrajectoryPoints(trajectoryPoints, getPathMirrorSign());
+    repObj.trajectoryPoints = trajectoryPoints;
+    const directMaxDev = Math.round(Math.max(...trajectoryPoints.map(pt => Math.abs(Number(pt && pt.dx) || 0))) * 10) / 10;
+    repObj.maxDeviationCm = directMaxDev;
+    if (repObj.deviationCm == null) repObj.deviationCm = directMaxDev;
+    repObj.pathEfficiencyPct = computeTrajectoryEfficiency(trajectoryPoints, romVal);
+  } else if (measuredTraj && Array.isArray(measuredTraj.points) && measuredTraj.points.length >= 2) {
+    applyMirrorToTrajectoryPoints(measuredTraj.points, getPathMirrorSign());
+    repObj.trajectoryPoints = measuredTraj.points;
+    repObj.isMeasuredPath = true;
+    repObj.maxDeviationCm = Math.round(Math.max(...measuredTraj.points.map(pt => Math.abs(Number(pt && pt.dx) || 0))) * 10) / 10;
+    repObj.deviationCm = repObj.maxDeviationCm;
+    repObj.pathEfficiencyPct = computeTrajectoryEfficiency(measuredTraj.points, romVal);
+  } else {
+    repObj.trajectoryPoints = synth.points;
+    repObj.maxDeviationCm = synth.maxDeviationCm;
+    repObj.pathEfficiencyPct = synth.pathEfficiencyPct;
+  }
   if (repObj.deviationCm == null) {
     repObj.deviationCm = synth.deviationCm;
   }
-  repObj.pathEfficiencyPct = synth.pathEfficiencyPct;
 
   // Resolve per-rep peak velocity from trajectory points with deterministic fallback
   const ptsForPeak = repObj.trajectoryPoints || [];
@@ -1911,8 +1991,19 @@ function recordRepetition({ lift, velocity, rpe, deviationCm = null, trajectoryP
 
   // Asynchronous UI Dispatch (Non-blocking Observability)
   requestAnimationFrame(() => {
+    currentReplayRepIdx = repObj.repNumber - 1;
+    updateRepPills(activeSet ? activeSet.reps.length : 1, currentReplayRepIdx);
+    const devEl = document.getElementById('barpath-hud-dev');
+    const effEl = document.getElementById('barpath-hud-eff');
+    const devVal = (typeof repObj.deviationCm === 'number') ? repObj.deviationCm : 0.0;
+    const effVal = (typeof repObj.pathEfficiencyPct === 'number') ? repObj.pathEfficiencyPct : 100.0;
+    if (devEl) devEl.textContent = `${devVal >= 0 ? '+' : ''}${devVal.toFixed(1)} cm`;
+    if (effEl) effEl.textContent = `${effVal.toFixed(1)}%`;
+
     updateLiveDisplay(repObj, true);
-    renderBarPathStage(repObj.repNumber - 1, 1.0);
+    if (typeof animateRepetitionStroke !== 'function' || !activeStrokeAnimId) {
+      renderBarPathStage(repObj.repNumber - 1, 1.0);
+    }
     if (typeof triggerVelocityGraphTween === 'function') {
       triggerVelocityGraphTween();
     }
@@ -1995,6 +2086,7 @@ const velGraphState = {
 const repReplayModalState = {
   isOpen: false,
   repIdx: 0,
+  prevRepIdx: 0,
   setRef: null
 };
 
@@ -2008,9 +2100,11 @@ function syncCanvasDpr(canvas, fallbackW, fallbackH) {
   if (!ctx) return { ctx: null, w: fallbackW, h: fallbackH, dpr: 1, isHeadless: true };
 
   // Prefer layout box dimensions unaffected by CSS transforms during tab slides or bloom pulses.
+  // Require native 2D setTransform support so headless Node mocks fall back cleanly to attribute sizes.
+  const hasBrowserCanvas = typeof ctx.setTransform === 'function';
   let cssW = Number(canvas.clientWidth) || 0;
   let cssH = Number(canvas.clientHeight) || 0;
-  if ((cssW < 40 || cssH < 80) && typeof canvas.getBoundingClientRect === 'function') {
+  if (hasBrowserCanvas && (cssW < 40 || cssH < 80) && typeof canvas.getBoundingClientRect === 'function') {
     const rect = canvas.getBoundingClientRect();
     if (rect) {
       if (rect.width >= 40) cssW = rect.width;
@@ -2018,7 +2112,7 @@ function syncCanvasDpr(canvas, fallbackW, fallbackH) {
     }
   }
 
-  if (cssW >= 40 && cssH >= 80) {
+  if (hasBrowserCanvas && cssW >= 40 && cssH >= 80) {
     const dpr = Math.min(3, Math.max(1, (typeof window !== 'undefined' && Number(window.devicePixelRatio) > 0) ? Number(window.devicePixelRatio) : 1));
     const targetW = Math.round(cssW * dpr);
     const targetH = Math.round(cssH * dpr);
@@ -2573,7 +2667,7 @@ function renderBarPathStage(repIndex = 0, scrubProgress = 1.0, targetCanvasOverr
   if (barPathMode === 'path' || targetCanvasOverride) {
     renderPathMode(ctx, w, h, pts, scrubProgress, reps, targetIdx, isHeadless);
   } else {
-    renderVelocityMode(ctx, w, h, pts, scrubProgress);
+    renderVelocityMode(ctx, w, h, pts, scrubProgress, isHeadless);
   }
 
   if (!targetCanvasOverride) {
@@ -2659,15 +2753,19 @@ function renderPathMode(ctx, w, h, pts, scrubProgress, reps, targetIdx, isHeadle
     ctx.restore();
   }
 
-  // Compute exertion intensity gradient across segments using getExertionRgb(d)
+  // Compute exertion intensity gradient across concentric segments using getExertionRgb(d)
   const currentRep = reps[targetIdx] || {};
   const repRpe = (typeof currentRep.rpe === 'number' && !isNaN(currentRep.rpe)) ? currentRep.rpe : 7.5;
   const maxSetMean = reps.length > 0 ? Math.max(...reps.map(r => Number(r && r.velocity) || 0)) : 0;
   const baseRepDiff = computeRepDifficulty(currentRep, targetIdx + 1, maxSetMean);
-  const vPeakPt = Math.max(0.25, ...pts.map(p => Number(p && p.v) || 0));
+  const conPts = pts.filter(p => p && p.phase !== 'ecc');
+  const vPeakPt = Math.max(0.25, ...(conPts.length ? conPts : pts).map(p => Number(p && p.v) || 0));
 
   const pointDiff = (pt, idx) => {
-    const romP = pts.length > 1 ? idx / (pts.length - 1) : 1.0;
+    const conIdx = conPts.indexOf(pt);
+    const denom = Math.max(1, (conPts.length ? conPts.length : pts.length) - 1);
+    const effIdx = conIdx >= 0 ? conIdx : idx;
+    const romP = Math.max(0, Math.min(1, effIdx / denom));
     const stickDrop = Math.max(0, Math.min(1, (vPeakPt - (Number(pt.v) || vPeakPt)) / Math.max(0.1, vPeakPt - 0.15)));
     if (repRpe <= 6.5 && baseRepDiff < 0.20) {
       return 0.04 + 0.22 * Math.pow(romP, 2);
@@ -2675,29 +2773,70 @@ function renderPathMode(ctx, w, h, pts, scrubProgress, reps, targetIdx, isHeadle
     return Math.max(0, Math.min(1, (0.58 * baseRepDiff + 0.42 * stickDrop) * (0.35 + 0.75 * romP)));
   };
 
-  // Active Rep Color-Graded Segments
-  const maxIdx = Math.max(0, Math.min(pts.length - 1, Math.round((pts.length - 1) * scrubProgress)));
-  ctx.lineWidth = 2.75;
+  // Active Rep Segments: Dimmed dashed Eccentric descent + Exertion-graded solid Concentric ascent
+  const maxIdxF = pts.length - 1;
+  const clampedScrub = Math.max(0, Math.min(1, Number(scrubProgress) || 0));
+  const fIdx = maxIdxF * clampedScrub;
+  const i0 = Math.min(maxIdxF, Math.floor(fIdx));
+  const i1 = Math.min(maxIdxF, i0 + 1);
+  const frac = fIdx - i0;
   ctx.lineCap = 'round';
   ctx.lineJoin = 'round';
-  ctx.setLineDash([]);
 
-  for (let i = 1; i <= maxIdx; i++) {
+  const strokePathSegment = (xA, yA, xB, yB, ptRef, ptIdx) => {
+    if (ptRef && ptRef.phase === 'ecc') {
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.32)';
+      ctx.lineWidth = 1.75;
+      ctx.setLineDash([3, 3]);
+    } else {
+      const d = pointDiff(ptRef, ptIdx);
+      const rgb = getExertionRgb(d);
+      ctx.strokeStyle = rgb.css;
+      ctx.lineWidth = 2.75;
+      ctx.setLineDash([]);
+    }
+    ctx.beginPath();
+    ctx.moveTo(xA, yA);
+    ctx.lineTo(xB, yB);
+    ctx.stroke();
+  };
+
+  for (let i = 1; i <= i0; i++) {
     const pPrev = pts[i - 1];
     const pCurr = pts[i];
-    const d = pointDiff(pCurr, i);
-    const rgb = getExertionRgb(d);
-
-    ctx.strokeStyle = rgb.css;
-    ctx.beginPath();
-    ctx.moveTo(mapX(pPrev.dx), mapY(pPrev.y));
-    ctx.lineTo(mapX(pCurr.dx), mapY(pCurr.y));
-    ctx.stroke();
+    strokePathSegment(mapX(pPrev.dx), mapY(pPrev.y), mapX(pCurr.dx), mapY(pCurr.y), pCurr, i);
   }
 
+  let puckDx = Number(pts[i0] && pts[i0].dx) || 0;
+  let puckRawY = Number(pts[i0] && pts[i0].y) || 0;
+  let puckV = Number(pts[i0] && pts[i0].v) || 0;
+  let puckDiff = pointDiff(pts[i0], i0);
+
+  if (frac > 0 && i1 > i0) {
+    const pA = pts[i0];
+    const pB = pts[i1];
+    const yA = Number(pA && pA.y) || 0;
+    const yB = Number(pB && pB.y) || 0;
+    const dxA = Number(pA && pA.dx) || 0;
+    const dxB = Number(pB && pB.dx) || 0;
+    const vA = Number(pA && pA.v) || 0;
+    const vB = Number(pB && pB.v) || 0;
+    puckDx = dxA + (dxB - dxA) * frac;
+    puckRawY = yA + (yB - yA) * frac;
+    puckV = vA + (vB - vA) * frac;
+    puckDiff = pointDiff(pA, i0) + (pointDiff(pB, i1) - pointDiff(pA, i0)) * frac;
+    strokePathSegment(mapX(dxA), mapY(yA), mapX(puckDx), mapY(puckRawY), pB, i1);
+  }
+  ctx.setLineDash([]);
+
   // Turnaround highlight ring at bottom inflection
-  if (pts.length > 0 && scrubProgress >= 0.45) {
-    const turnPt = pts[0];
+  const firstConIdx = pts.findIndex(p => p && p.phase === 'con');
+  const turnIdx = firstConIdx >= 0 ? firstConIdx : 0;
+  const showTurnaround = firstConIdx > 0
+    ? (fIdx >= firstConIdx)
+    : (pts.length > 0 && clampedScrub >= 0.35);
+  if (showTurnaround && pts[turnIdx]) {
+    const turnPt = pts[turnIdx];
     const tx = mapX(turnPt.dx);
     const ty = mapY(turnPt.y);
     ctx.save();
@@ -2710,11 +2849,9 @@ function renderPathMode(ctx, w, h, pts, scrubProgress, reps, targetIdx, isHeadle
   }
 
   // Puck Position & Metrics at scrubProgress
-  const currentPt = pts[maxIdx];
-  if (currentPt) {
-    const puckX = mapX(currentPt.dx);
-    const puckY = mapY(currentPt.y);
-    const puckDiff = pointDiff(currentPt, maxIdx);
+  if (pts[i0]) {
+    const puckX = mapX(puckDx);
+    const puckY = mapY(puckRawY);
     const puckRgb = getExertionRgb(puckDiff);
 
     // Connector hairline to plumb line
@@ -2735,25 +2872,28 @@ function renderPathMode(ctx, w, h, pts, scrubProgress, reps, targetIdx, isHeadle
     ctx.fill();
 
     // Puck core
-    ctx.fillStyle = scrubProgress >= 0.99 && baseRepDiff >= 0.35 ? puckRgb.css : '#FFFFFF';
+    ctx.fillStyle = clampedScrub >= 0.99 && baseRepDiff >= 0.35 ? puckRgb.css : '#FFFFFF';
     ctx.beginPath();
     ctx.arc(puckX, puckY, 4, 0, Math.PI * 2);
     ctx.fill();
 
     // Update scrubber HUD values
-    const romPct = Math.round(Math.max(0, Math.min(1, scrubProgress)) * 100);
+    const romPct = Math.round(clampedScrub * 100);
     const romEl = document.getElementById('barpath-scrub-rom');
     const instVelEl = document.getElementById('barpath-scrub-inst-vel');
     const instDevEl = document.getElementById('barpath-scrub-inst-dev');
     if (romEl) romEl.textContent = `${romPct}% ROM`;
-    if (instVelEl) instVelEl.textContent = `${currentPt.v.toFixed(2)} m/s`;
-    if (instDevEl) instDevEl.textContent = `${currentPt.dx >= 0 ? '+' : ''}${currentPt.dx.toFixed(1)} cm`;
+    if (instVelEl) instVelEl.textContent = `${puckV.toFixed(2)} m/s`;
+    if (instDevEl) instDevEl.textContent = `${puckDx >= 0 ? '+' : ''}${puckDx.toFixed(1)} cm`;
   }
 }
 
-function renderVelocityMode(ctx, w, h, pts, scrubProgress) {
-  const topY = 25;
-  const botY = 185;
+function renderVelocityMode(ctx, w, h, rawPts, scrubProgress, isHeadless = true) {
+  const filteredPts = Array.isArray(rawPts) ? rawPts.filter(p => p && p.phase !== 'ecc') : [];
+  const pts = filteredPts.length >= 2 ? filteredPts : (rawPts || []);
+  if (pts.length < 2) return;
+  const topY = isHeadless ? 25 : Math.max(16, Math.round(h * 0.08));
+  const botY = isHeadless ? 185 : Math.max(topY + 60, h - Math.max(16, Math.round(h * 0.08)));
   const leftX = 35;
   const rightX = w - 20;
 
@@ -2812,8 +2952,13 @@ function renderVelocityMode(ctx, w, h, pts, scrubProgress) {
     }
   });
 
-  // Draw velocity curve
-  const maxIdx = Math.max(0, Math.min(pts.length - 1, Math.round((pts.length - 1) * scrubProgress)));
+  // Draw velocity curve with smooth sub-segment interpolation
+  const maxIdxF = pts.length - 1;
+  const clampedScrub = Math.max(0, Math.min(1, Number(scrubProgress) || 0));
+  const fIdx = maxIdxF * clampedScrub;
+  const i0 = Math.min(maxIdxF, Math.floor(fIdx));
+  const i1 = Math.min(maxIdxF, i0 + 1);
+  const frac = fIdx - i0;
   ctx.lineWidth = 2.5;
   ctx.lineCap = 'round';
   ctx.lineJoin = 'round';
@@ -2821,14 +2966,25 @@ function renderVelocityMode(ctx, w, h, pts, scrubProgress) {
   ctx.strokeStyle = '#00E5FF';
 
   ctx.beginPath();
-  ctx.moveTo(mapX(pts[0].v), mapY(pts[0].y));
-  for (let i = 1; i <= maxIdx; i++) {
-    ctx.lineTo(mapX(pts[i].v), mapY(pts[i].y));
+  ctx.moveTo(mapX(Number(pts[0].v) || 0), mapY(Number(pts[0].y) || 0));
+  for (let i = 1; i <= i0; i++) {
+    ctx.lineTo(mapX(Number(pts[i].v) || 0), mapY(Number(pts[i].y) || 0));
+  }
+  let puckV = Number(pts[i0] && pts[i0].v) || 0;
+  let puckY = Number(pts[i0] && pts[i0].y) || 0;
+  let puckDx = Number(pts[i0] && pts[i0].dx) || 0;
+  if (frac > 0 && i1 > i0) {
+    const pA = pts[i0];
+    const pB = pts[i1];
+    puckV = (Number(pA.v) || 0) + ((Number(pB.v) || 0) - (Number(pA.v) || 0)) * frac;
+    puckY = (Number(pA.y) || 0) + ((Number(pB.y) || 0) - (Number(pA.y) || 0)) * frac;
+    puckDx = (Number(pA.dx) || 0) + ((Number(pB.dx) || 0) - (Number(pA.dx) || 0)) * frac;
+    ctx.lineTo(mapX(puckV), mapY(puckY));
   }
   ctx.stroke();
 
   // Sticking Point annotation
-  if (stickPt && mapY(stickPt.y) <= mapY(pts[maxIdx].y)) {
+  if (stickPt && mapY(stickPt.y) <= mapY(puckY)) {
     ctx.save();
     ctx.fillStyle = '#FFB800';
     ctx.beginPath();
@@ -2843,30 +2999,28 @@ function renderVelocityMode(ctx, w, h, pts, scrubProgress) {
   }
 
   // Puck Position at scrubProgress
-  const currentPt = pts[maxIdx];
-  if (currentPt) {
-    const puckX = mapX(currentPt.v);
-    const puckY = mapY(currentPt.y);
+  if (pts[i0]) {
+    const puckX = mapX(puckV);
+    const puckCanvasY = mapY(puckY);
 
     ctx.fillStyle = 'rgba(0, 229, 255, 0.4)';
     ctx.beginPath();
-    ctx.arc(puckX, puckY, 9, 0, Math.PI * 2);
+    ctx.arc(puckX, puckCanvasY, 9, 0, Math.PI * 2);
     ctx.fill();
 
     ctx.fillStyle = '#FFFFFF';
     ctx.beginPath();
-    ctx.arc(puckX, puckY, 4, 0, Math.PI * 2);
+    ctx.arc(puckX, puckCanvasY, 4, 0, Math.PI * 2);
     ctx.fill();
 
     // Update scrubber HUD values
-    const normProgress = currentPt.y > 1.5 ? (currentPt.y / 50.0) : currentPt.y;
-    const romPct = Math.round(Math.max(0, Math.min(1, scrubProgress)) * 100);
+    const romPct = Math.round(clampedScrub * 100);
     const romEl = document.getElementById('barpath-scrub-rom');
     const instVelEl = document.getElementById('barpath-scrub-inst-vel');
     const instDevEl = document.getElementById('barpath-scrub-inst-dev');
     if (romEl) romEl.textContent = `${romPct}% ROM`;
-    if (instVelEl) instVelEl.textContent = `${currentPt.v.toFixed(2)} m/s`;
-    if (instDevEl) instDevEl.textContent = `${currentPt.dx >= 0 ? '+' : ''}${currentPt.dx.toFixed(1)} cm`;
+    if (instVelEl) instVelEl.textContent = `${puckV.toFixed(2)} m/s`;
+    if (instDevEl) instDevEl.textContent = `${puckDx >= 0 ? '+' : ''}${puckDx.toFixed(1)} cm`;
   }
 }
 
@@ -2921,10 +3075,13 @@ function openRepReplayModal(repIndex = 0, setOverride = null) {
 
   stopReplay();
   const targetIdx = Math.min(Math.max(0, Number(repIndex) || 0), reps.length - 1);
+  repReplayModalState.prevRepIdx = currentReplayRepIdx;
   repReplayModalState.isOpen = true;
   repReplayModalState.repIdx = targetIdx;
   repReplayModalState.setRef = sourceSet;
-  currentReplayRepIdx = targetIdx;
+  if (sourceSet === getLiveDisplaySetForGraphs()) {
+    currentReplayRepIdx = targetIdx;
+  }
 
   const rep = reps[targetIdx];
   const meanVel = Number(rep.velocity) || 0;
@@ -2944,31 +3101,43 @@ function openRepReplayModal(repIndex = 0, setOverride = null) {
   if (typeof modal.setAttribute === 'function') modal.setAttribute('aria-hidden', 'false');
 
   const modalCanvas = repModalCanvas || document.getElementById('rep-modal-canvas');
-  if (modalCanvas) {
-    renderBarPathStage(targetIdx, 1.0, modalCanvas, sourceSet);
-  }
   const scrubber = document.getElementById('barpath-scrubber');
   if (scrubber) scrubber.value = '100';
   if (typeof requestAnimationFrame === 'function') {
     startReplay();
+  } else if (modalCanvas) {
+    renderBarPathStage(targetIdx, 1.0, modalCanvas, sourceSet);
   }
 }
 
 function closeRepReplayModal() {
   stopReplay();
+  const wasLiveSet = repReplayModalState.setRef === getLiveDisplaySetForGraphs();
   repReplayModalState.isOpen = false;
+  repReplayModalState.setRef = null;
+  if (!wasLiveSet && typeof repReplayModalState.prevRepIdx === 'number') {
+    currentReplayRepIdx = repReplayModalState.prevRepIdx;
+  }
   const modal = repReplayModal || document.getElementById('rep-replay-modal');
-  if (!modal) return;
-  modal.style.display = 'none';
-  if (typeof modal.setAttribute === 'function') modal.setAttribute('aria-hidden', 'true');
+  if (modal) {
+    modal.style.display = 'none';
+    if (typeof modal.setAttribute === 'function') modal.setAttribute('aria-hidden', 'true');
+  }
+  refreshLiveStageCanvases();
 }
 
 function startReplay() {
-  const sourceSet = (repReplayModalState.isOpen && repReplayModalState.setRef)
+  const isModalReplay = Boolean(repReplayModalState.isOpen && repReplayModalState.setRef);
+  const sourceSet = isModalReplay
     ? repReplayModalState.setRef
     : getLiveDisplaySetForGraphs();
   const reps = (sourceSet && Array.isArray(sourceSet.reps)) ? sourceSet.reps : [];
   if (reps.length === 0) return;
+
+  const targetRepIdx = isModalReplay
+    ? Math.min(Math.max(0, repReplayModalState.repIdx), reps.length - 1)
+    : Math.min(Math.max(0, currentReplayRepIdx), reps.length - 1);
+  const mirrorLiveStage = !isModalReplay || sourceSet === getLiveDisplaySetForGraphs();
 
   isReplaying = true;
   const replayText = document.getElementById('barpath-replay-text');
@@ -2984,6 +3153,12 @@ function startReplay() {
   const durationMs = (1200 / replaySpeed); // 1.2s baseline concentric duration
   let lastTime = performance.now();
   const modalCanvas = repModalCanvas || document.getElementById('rep-modal-canvas');
+  if (isModalReplay && modalCanvas) {
+    renderBarPathStage(targetRepIdx, currentVal / 100.0, modalCanvas, sourceSet);
+  }
+  if (mirrorLiveStage) {
+    renderBarPathStage(targetRepIdx, currentVal / 100.0, null, sourceSet);
+  }
 
   function step(now) {
     if (!isReplaying) return;
@@ -2994,18 +3169,22 @@ function startReplay() {
     if (currentVal >= 100) {
       currentVal = 100;
       if (scrubber) scrubber.value = '100';
-      renderBarPathStage(currentReplayRepIdx, 1.0, null, sourceSet);
+      if (mirrorLiveStage) {
+        renderBarPathStage(targetRepIdx, 1.0, null, sourceSet);
+      }
       if (repReplayModalState.isOpen && modalCanvas) {
-        renderBarPathStage(currentReplayRepIdx, 1.0, modalCanvas, sourceSet);
+        renderBarPathStage(targetRepIdx, 1.0, modalCanvas, sourceSet);
       }
       stopReplay();
       return;
     }
 
     if (scrubber) scrubber.value = String(Math.round(currentVal));
-    renderBarPathStage(currentReplayRepIdx, currentVal / 100.0, null, sourceSet);
+    if (mirrorLiveStage) {
+      renderBarPathStage(targetRepIdx, currentVal / 100.0, null, sourceSet);
+    }
     if (repReplayModalState.isOpen && modalCanvas) {
-      renderBarPathStage(currentReplayRepIdx, currentVal / 100.0, modalCanvas, sourceSet);
+      renderBarPathStage(targetRepIdx, currentVal / 100.0, modalCanvas, sourceSet);
     }
     replayAnimId = requestAnimationFrame(step);
   }
@@ -3023,6 +3202,7 @@ function stopReplay() {
     cancelAnimationFrame(activeStrokeAnimId);
     activeStrokeAnimId = null;
   }
+  isStrokeAnimInPop = false;
   const replayText = document.getElementById('barpath-replay-text');
   if (replayText) replayText.textContent = 'Replay';
 }
@@ -3051,6 +3231,7 @@ function toggleBarPathMode() {
 
 let activeAnimationVariant = 'A';
 let activeStrokeAnimId = null;
+let isStrokeAnimInPop = false;
 
 function getActiveAnimationVariant() {
   return activeAnimationVariant;
@@ -3165,6 +3346,7 @@ function animateRepetitionStroke(options = {}) {
     cancelAnimationFrame(activeStrokeAnimId);
     activeStrokeAnimId = null;
   }
+  isStrokeAnimInPop = false;
 
   const canvas = options.canvas || document.getElementById('bar-path-canvas');
   if (!canvas || !canvas.getContext) {
@@ -3178,11 +3360,28 @@ function animateRepetitionStroke(options = {}) {
   }
 
   const centerX = w / 2;
-  const cmRange = Math.max(4.5, Math.abs(deviationCm) + 1.2);
-  const scaleX = Math.min(18, Math.max(4, (w / 2 - 10) / cmRange));
+  const getActiveMeasuredPts = () => {
+    if (options.repRef && options.repRef.isMeasuredPath && Array.isArray(options.repRef.trajectoryPoints) && options.repRef.trajectoryPoints.length >= 2) {
+      return options.repRef.trajectoryPoints;
+    }
+    if (options.isMeasuredPath && Array.isArray(options.trajectoryPoints) && options.trajectoryPoints.length >= 2) {
+      return options.trajectoryPoints;
+    }
+    return null;
+  };
+  let activeMeasuredRef = getActiveMeasuredPts();
+  const computeScaleX = (pts) => {
+    const maxAbsDx = pts
+      ? Math.max(2.0, ...pts.map(pt => Math.abs(Number(pt && pt.dx) || 0)))
+      : Math.max(2.0, Math.abs(deviationCm));
+    const cmRange = Math.max(4.5, maxAbsDx + 0.8);
+    return Math.min(18, Math.max(4, (w / 2 - 10) / cmRange));
+  };
+  let scaleX = computeScaleX(activeMeasuredRef);
   const topY = isHeadless ? 25 : Math.max(16, Math.round(h * 0.08));
   const botY = isHeadless ? 185 : Math.max(topY + 60, h - Math.max(16, Math.round(h * 0.08)));
   const travelY = botY - topY;
+  const mapX = (dx) => Math.max(8, Math.min(w - 8, centerX + dx * scaleX));
 
   const effLift = (lift ? String(lift) : 'Squat').toLowerCase();
   const isDeadlift = effLift.includes('dead');
@@ -3208,9 +3407,128 @@ function animateRepetitionStroke(options = {}) {
   const vPeak = Math.max(velocity * 1.35, velocity + 0.15);
   const vStick = Math.max(0.12, velocity * (1.0 - 0.45 * (rpe / 10)));
 
-  // Trajectory history for continuous trail/ribbon rendering
   const initY = isDeadlift ? botY : topY;
-  const historyPoints = [{ x: centerX, y: initY, dx: 0, v: velocity, diff: 0, rgb: 'rgb(255, 255, 255)' }];
+  const historyPoints = [];
+
+  function sampleStrokeAt(prog, measuredPts) {
+    const pClamped = Math.max(0, Math.min(1, prog));
+    let yDot, romProgress, isConcentricPhase, dxCm, instVel, isTurnaround, turnX, turnY, hasPassedTurnaround;
+
+    if (measuredPts) {
+      const maxIdxF = measuredPts.length - 1;
+      const fIdx = pClamped * maxIdxF;
+      const i0 = Math.min(maxIdxF, Math.floor(fIdx));
+      const i1 = Math.min(maxIdxF, i0 + 1);
+      const frac = fIdx - i0;
+      const p0 = measuredPts[i0];
+      const p1 = measuredPts[i1];
+
+      const y0 = (Number(p0.y) > 1.5) ? (Number(p0.y) / 50.0) : Number(p0.y || 0);
+      const y1 = (Number(p1.y) > 1.5) ? (Number(p1.y) / 50.0) : Number(p1.y || 0);
+      const yNorm = Math.max(0, Math.min(1, y0 + (y1 - y0) * frac));
+      dxCm = (Number(p0.dx || 0)) + ((Number(p1.dx || 0)) - (Number(p0.dx || 0))) * frac;
+      isConcentricPhase = frac > 0 ? (p1.phase !== 'ecc') : (p0.phase !== 'ecc');
+      romProgress = yNorm;
+      yDot = botY - yNorm * travelY;
+
+      const v0 = Number(p0.v || 0);
+      const v1 = Number(p1.v || 0);
+      instVel = isConcentricPhase ? Math.max(0.05, v0 + (v1 - v0) * frac) : (velocity * 0.85);
+
+      const firstConIdx = measuredPts.findIndex(pt => pt && pt.phase === 'con');
+      const turnIdx = firstConIdx >= 0 ? firstConIdx : 0;
+      const turnPt = measuredPts[turnIdx];
+      const turnProg = maxIdxF > 0 ? (turnIdx / maxIdxF) : 0;
+      const turnNormY = (Number(turnPt.y) > 1.5) ? (Number(turnPt.y) / 50.0) : Number(turnPt.y || 0);
+      turnX = mapX(Number(turnPt.dx || 0));
+      turnY = botY - Math.max(0, Math.min(1, turnNormY)) * travelY;
+      isTurnaround = firstConIdx > 0
+        ? Math.abs(pClamped - turnProg) < 0.045
+        : (pClamped > 0.02 && pClamped < 0.08);
+      hasPassedTurnaround = firstConIdx > 0 ? (pClamped >= turnProg) : (pClamped >= 0.05);
+    } else {
+      if (isDeadlift) {
+        if (pClamped <= 0.55) {
+          isConcentricPhase = true;
+          const pCon = pClamped / 0.55;
+          romProgress = pCon;
+          yDot = botY - pCon * travelY;
+        } else {
+          isConcentricPhase = false;
+          const pEcc = (pClamped - 0.55) / 0.45;
+          romProgress = 1.0 - pEcc;
+          yDot = topY + pEcc * travelY;
+        }
+      } else {
+        if (pClamped <= 0.50) {
+          isConcentricPhase = false;
+          const pEcc = pClamped / 0.50;
+          romProgress = pEcc;
+          yDot = topY + pEcc * travelY;
+        } else {
+          isConcentricPhase = true;
+          const pCon = (pClamped - 0.50) / 0.50;
+          romProgress = pCon;
+          yDot = botY - pCon * travelY;
+        }
+      }
+
+      const dxRaw = getBiomechanicalRawDeviation(liftType, romProgress);
+      dxCm = dxRaw * devScale;
+
+      if (isConcentricPhase) {
+        const stickDist = Math.abs(romProgress - 0.50);
+        const stickWeight = Math.max(0, 1.0 - stickDist * 2.5);
+        instVel = vPeak - stickWeight * (vPeak - vStick);
+      } else {
+        instVel = velocity * 0.85;
+      }
+
+      const turnRom = isDeadlift ? 0.0 : 1.0;
+      turnX = mapX(getBiomechanicalRawDeviation(liftType, turnRom) * devScale);
+      turnY = botY;
+      isTurnaround = isDeadlift ? (pClamped > 0.02 && pClamped < 0.08) : (Math.abs(pClamped - 0.50) < 0.035);
+      hasPassedTurnaround = isDeadlift ? (pClamped >= 0.05) : (pClamped >= 0.50);
+    }
+
+    const xDot = mapX(dxCm);
+
+    // Dynamic difficulty calculation D in [0.0, 1.0]
+    let difficulty = 0.0;
+    if (pClamped === 0) {
+      difficulty = 0.0;
+    } else if (isConcentricPhase) {
+      const rpeFactor = Math.max(0, Math.min(1, (rpe - 6.0) / 4.0));
+      const velDropFactor = Math.max(0, Math.min(1, (vPeak - instVel) / Math.max(0.1, vPeak - 0.15)));
+      const setRepsCount = (typeof activeSet !== 'undefined' && activeSet && activeSet.reps) ? activeSet.reps.length : 0;
+      const setVelLoss = (typeof activeSet !== 'undefined' && activeSet && typeof activeSet.velocityLossPct === 'number') ? activeSet.velocityLossPct : 0;
+      const fatigueFactor = Math.max(rpeFactor, Math.min(1, setVelLoss / 25.0 + setRepsCount * 0.06));
+
+      if (rpe <= 6.5 && fatigueFactor < 0.20) {
+        difficulty = 0.05 + 0.18 * Math.pow(romProgress, 2);
+      } else {
+        difficulty = Math.max(0, Math.min(1, (0.55 * fatigueFactor + 0.45 * velDropFactor) * Math.min(1, 0.40 + romProgress * 1.2)));
+      }
+    } else {
+      difficulty = 0.05 * Math.max(0, Math.min(1, (rpe - 6.0) / 4.0)) * romProgress;
+    }
+
+    const exRgb = getExertionRgb(difficulty);
+    return {
+      x: xDot,
+      y: yDot,
+      dx: dxCm,
+      v: instVel,
+      diff: difficulty,
+      exRgb,
+      rgb: exRgb.css,
+      phase: isConcentricPhase ? 'con' : 'ecc',
+      isTurnaround,
+      hasPassedTurnaround,
+      turnX,
+      turnY
+    };
+  }
 
   function drawBaseCorridors() {
     ctx.clearRect(0, 0, w, h);
@@ -3261,20 +3579,30 @@ function animateRepetitionStroke(options = {}) {
     ctx.lineTo(centerX, botY);
     ctx.stroke();
 
-    // Dimmed ghost line of previous rep / baseline for consistency comparison
-    const ghostPts = (typeof window !== 'undefined' && window._lastRepTrajectory) ||
-      (typeof activeSet !== 'undefined' && activeSet && activeSet.reps && activeSet.reps.length > 0 && activeSet.reps[0].trajectoryPoints);
+    // Dimmed ghost line of Rep 1 baseline (omitted while Rep 1 itself is animating)
+    let ghostPts = null;
+    const activeReps = (typeof activeSet !== 'undefined' && activeSet && Array.isArray(activeSet.reps))
+      ? activeSet.reps
+      : null;
+    if (activeReps && activeReps.length > 0 && options.repRef) {
+      if (activeReps.length > 1 && options.repRef !== activeReps[0] && activeReps[0].trajectoryPoints) {
+        ghostPts = activeReps[0].trajectoryPoints;
+      }
+    } else if (typeof window !== 'undefined' && window._lastRepTrajectory) {
+      ghostPts = window._lastRepTrajectory;
+    }
+
     if (ghostPts && ghostPts.length > 1) {
       ctx.save();
       ctx.strokeStyle = 'rgba(255, 255, 255, 0.16)';
       ctx.lineWidth = 1.2;
       ctx.setLineDash([4, 4]);
       ctx.beginPath();
-      const firstX = ghostPts[0].dx !== undefined ? (centerX + ghostPts[0].dx * scaleX) : ghostPts[0].x;
+      const firstX = ghostPts[0].dx !== undefined ? mapX(Number(ghostPts[0].dx) || 0) : ghostPts[0].x;
       const firstY = ghostPts[0].y !== undefined ? (ghostPts[0].y <= 1.5 ? (botY - ghostPts[0].y * travelY) : ghostPts[0].y) : initY;
       ctx.moveTo(firstX, firstY);
       for (let i = 1; i < ghostPts.length; i++) {
-        const ptX = ghostPts[i].dx !== undefined ? (centerX + ghostPts[i].dx * scaleX) : ghostPts[i].x;
+        const ptX = ghostPts[i].dx !== undefined ? mapX(Number(ghostPts[i].dx) || 0) : ghostPts[i].x;
         const ptY = ghostPts[i].y !== undefined ? (ghostPts[i].y <= 1.5 ? (botY - ghostPts[i].y * travelY) : ghostPts[i].y) : initY;
         ctx.lineTo(ptX, ptY);
       }
@@ -3283,84 +3611,72 @@ function animateRepetitionStroke(options = {}) {
     }
   }
 
+  function renderTurnaroundHighlight(sample) {
+    if (sample.isTurnaround) {
+      ctx.save();
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.95)';
+      ctx.lineWidth = 2.5;
+      ctx.beginPath();
+      ctx.arc(sample.x, sample.y, 14, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.strokeStyle = `rgba(${sample.exRgb.r}, ${sample.exRgb.g}, ${sample.exRgb.b}, 0.50)`;
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.arc(sample.x, sample.y, 20, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
+    } else if (sample.hasPassedTurnaround) {
+      ctx.save();
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.55)';
+      ctx.lineWidth = 1.25;
+      ctx.beginPath();
+      ctx.arc(sample.turnX, sample.turnY, 6.5, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
+    }
+  }
+
   function frame(now) {
     const elapsed = now - startTime;
     const progress = Math.min(1.0, elapsed / totalDurationMs);
+    const measuredPts = getActiveMeasuredPts();
 
-    let yDot, romProgress, isConcentricPhase;
-
-    if (isDeadlift) {
-      if (progress <= 0.55) {
-        isConcentricPhase = true;
-        const pCon = progress / 0.55;
-        romProgress = pCon;
-        yDot = botY - pCon * travelY;
-      } else {
-        isConcentricPhase = false;
-        const pEcc = (progress - 0.55) / 0.45;
-        romProgress = 1.0 - pEcc;
-        yDot = topY + pEcc * travelY;
+    // Seamlessly swap to real measured trajectory mid-flight when PATH arrives after DATA
+    if (measuredPts && measuredPts !== activeMeasuredRef) {
+      activeMeasuredRef = measuredPts;
+      scaleX = computeScaleX(measuredPts);
+      historyPoints.length = 0;
+      const steps = Math.max(1, Math.min(24, Math.ceil(progress * 24)));
+      for (let s = 0; s < steps; s++) {
+        const sp = (s / steps) * progress;
+        const pt = sampleStrokeAt(sp, measuredPts);
+        historyPoints.push({ x: pt.x, y: pt.y, dx: pt.dx, v: pt.v, diff: pt.diff, rgb: pt.rgb, phase: pt.phase });
       }
-    } else {
-      if (progress <= 0.50) {
-        isConcentricPhase = false;
-        const pEcc = progress / 0.50;
-        romProgress = pEcc;
-        yDot = topY + pEcc * travelY;
-      } else {
-        isConcentricPhase = true;
-        const pCon = (progress - 0.50) / 0.50;
-        romProgress = pCon;
-        yDot = botY - pCon * travelY;
-      }
+    } else if (historyPoints.length === 0) {
+      const startSample = sampleStrokeAt(0, measuredPts);
+      historyPoints.push({
+        x: startSample.x,
+        y: startSample.y,
+        dx: startSample.dx,
+        v: startSample.v,
+        diff: startSample.diff,
+        rgb: startSample.rgb,
+        phase: startSample.phase
+      });
     }
 
-    // Instantaneous horizontal deviation
-    const dxRaw = getBiomechanicalRawDeviation(liftType, romProgress);
-    const dxCm = dxRaw * devScale;
-    const xDot = Math.max(8, Math.min(w - 8, centerX + dxCm * scaleX));
+    const cur = sampleStrokeAt(progress, measuredPts);
+    const xDot = cur.x;
+    const yDot = cur.y;
+    const dxCm = cur.dx;
+    const instVel = cur.v;
+    const difficulty = cur.diff;
+    const curR = cur.exRgb.r;
+    const curG = cur.exRgb.g;
+    const curB = cur.exRgb.b;
+    const dotRgb = cur.rgb;
 
-    // Instantaneous velocity calculation with sticking point
-    let instVel;
-    if (isConcentricPhase) {
-      const stickDist = Math.abs(romProgress - 0.50);
-      const stickWeight = Math.max(0, 1.0 - stickDist * 2.5);
-      instVel = vPeak - stickWeight * (vPeak - vStick);
-    } else {
-      instVel = velocity * 0.85;
-    }
-
-    // Turnaround inflection flash detection
-    const isTurnaround = isDeadlift ? (progress > 0.02 && progress < 0.08) : (Math.abs(progress - 0.50) < 0.035);
-
-    // Dynamic difficulty calculation D in [0.0, 1.0]
-    let difficulty = 0.0;
-    if (elapsed === 0) {
-      difficulty = 0.0;
-    } else if (isConcentricPhase) {
-      const rpeFactor = Math.max(0, Math.min(1, (rpe - 6.0) / 4.0));
-      const velDropFactor = Math.max(0, Math.min(1, (vPeak - instVel) / Math.max(0.1, vPeak - 0.15)));
-      const setRepsCount = (typeof activeSet !== 'undefined' && activeSet && activeSet.reps) ? activeSet.reps.length : 0;
-      const setVelLoss = (typeof activeSet !== 'undefined' && activeSet && typeof activeSet.velocityLossPct === 'number') ? activeSet.velocityLossPct : 0;
-      const fatigueFactor = Math.max(rpeFactor, Math.min(1, setVelLoss / 25.0 + setRepsCount * 0.06));
-
-      if (rpe <= 6.5 && fatigueFactor < 0.20) {
-        difficulty = 0.05 + 0.18 * Math.pow(romProgress, 2);
-      } else {
-        difficulty = Math.max(0, Math.min(1, (0.55 * fatigueFactor + 0.45 * velDropFactor) * Math.min(1, 0.40 + romProgress * 1.2)));
-      }
-    } else {
-      difficulty = 0.05 * Math.max(0, Math.min(1, (rpe - 6.0) / 4.0)) * romProgress;
-    }
-
-    // Exertion palette ramp (#FFFFFF -> #00E5FF -> #FFB800 -> #FF3B30)
-    const exRgb = getExertionRgb(difficulty);
-    const curR = exRgb.r;
-    const curG = exRgb.g;
-    const curB = exRgb.b;
-    const dotRgb = exRgb.css;
-
-    historyPoints.push({ x: xDot, y: yDot, dx: dxCm, v: instVel, diff: difficulty, rgb: dotRgb });
+    historyPoints.push({ x: xDot, y: yDot, dx: dxCm, v: instVel, diff: difficulty, rgb: dotRgb, phase: cur.phase });
 
     // Update Stage HUD live values
     const devEl = document.getElementById('barpath-hud-dev');
@@ -3374,26 +3690,42 @@ function animateRepetitionStroke(options = {}) {
     // Render Selected Variant
     if (variant === 'B') {
       ctx.save();
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
       for (let i = 1; i < historyPoints.length; i++) {
         const p1 = historyPoints[i - 1];
         const p2 = historyPoints[i];
-        const normV = Math.max(0, Math.min(1, p2.v / vPeak));
-        const ribbonWidth = 2.5 + 5.5 * normV;
-        const pulseFreq = 1.2 + 2.8 * Math.max(0, (rpe - 6.0) / 4.0);
-        const pulse = 0.70 + 0.30 * Math.sin((elapsed / 1000) * pulseFreq * 2 * Math.PI);
+        const x1 = mapX(p1.dx);
+        const x2 = mapX(p2.dx);
 
-        ctx.lineWidth = ribbonWidth;
-        ctx.lineCap = 'round';
-        ctx.strokeStyle = p2.rgb;
-        ctx.shadowBlur = 12 * pulse * (p2.diff + 0.3);
-        ctx.shadowColor = p2.rgb;
+        if (p2.phase === 'ecc') {
+          ctx.lineWidth = 2.5;
+          ctx.strokeStyle = 'rgba(255, 255, 255, 0.35)';
+          ctx.setLineDash([3, 3]);
+          ctx.shadowBlur = 0;
+          ctx.shadowColor = 'transparent';
+        } else {
+          const normV = Math.max(0, Math.min(1, p2.v / vPeak));
+          const ribbonWidth = 2.5 + 5.5 * normV;
+          const pulseFreq = 1.2 + 2.8 * Math.max(0, (rpe - 6.0) / 4.0);
+          const pulse = 0.70 + 0.30 * Math.sin((elapsed / 1000) * pulseFreq * 2 * Math.PI);
+
+          ctx.lineWidth = ribbonWidth;
+          ctx.strokeStyle = p2.rgb;
+          ctx.setLineDash([]);
+          ctx.shadowBlur = 12 * pulse * (p2.diff + 0.3);
+          ctx.shadowColor = p2.rgb;
+        }
 
         ctx.beginPath();
-        ctx.moveTo(p1.x, p1.y);
-        ctx.lineTo(p2.x, p2.y);
+        ctx.moveTo(x1, p1.y);
+        ctx.lineTo(x2, p2.y);
         ctx.stroke();
       }
+      ctx.setLineDash([]);
       ctx.restore();
+
+      renderTurnaroundHighlight(cur);
 
       ctx.fillStyle = dotRgb;
       ctx.beginPath();
@@ -3496,33 +3828,28 @@ function animateRepetitionStroke(options = {}) {
 
       if (historyPoints.length > 1) {
         ctx.save();
-        ctx.lineWidth = 2.75;
         ctx.lineCap = 'round';
         ctx.lineJoin = 'round';
         for (let i = 1; i < historyPoints.length; i++) {
-          ctx.strokeStyle = historyPoints[i].rgb;
+          if (historyPoints[i].phase === 'ecc') {
+            ctx.strokeStyle = 'rgba(255, 255, 255, 0.32)';
+            ctx.lineWidth = 1.75;
+            ctx.setLineDash([3, 3]);
+          } else {
+            ctx.strokeStyle = historyPoints[i].rgb;
+            ctx.lineWidth = 2.75;
+            ctx.setLineDash([]);
+          }
           ctx.beginPath();
-          ctx.moveTo(historyPoints[i - 1].x, historyPoints[i - 1].y);
-          ctx.lineTo(historyPoints[i].x, historyPoints[i].y);
+          ctx.moveTo(mapX(historyPoints[i - 1].dx), historyPoints[i - 1].y);
+          ctx.lineTo(mapX(historyPoints[i].dx), historyPoints[i].y);
           ctx.stroke();
         }
+        ctx.setLineDash([]);
         ctx.restore();
       }
 
-      if (isTurnaround) {
-        ctx.save();
-        ctx.strokeStyle = 'rgba(255, 255, 255, 0.95)';
-        ctx.lineWidth = 2.5;
-        ctx.beginPath();
-        ctx.arc(xDot, yDot, 14, 0, Math.PI * 2);
-        ctx.stroke();
-        ctx.strokeStyle = `rgba(${curR}, ${curG}, ${curB}, 0.50)`;
-        ctx.lineWidth = 1.5;
-        ctx.beginPath();
-        ctx.arc(xDot, yDot, 20, 0, Math.PI * 2);
-        ctx.stroke();
-        ctx.restore();
-      }
+      renderTurnaroundHighlight(cur);
 
       const haloRadius = 10 + 10 * difficulty;
       const haloAlpha = 0.40 + 0.32 * difficulty;
@@ -3553,6 +3880,7 @@ function animateRepetitionStroke(options = {}) {
   }
 
   function triggerCompletionPop(ctx, w, h, x, y, scale, colorObj, vel, repRpe, liftName, cb) {
+    isStrokeAnimInPop = true;
     // 1. Synthesize Web Audio Pop Chime
     SoundFX.playRepPopChime(vel, repRpe, liftName);
 
@@ -3620,6 +3948,7 @@ function animateRepetitionStroke(options = {}) {
         activeStrokeAnimId = requestAnimationFrame(popFrame);
       } else {
         activeStrokeAnimId = null;
+        isStrokeAnimInPop = false;
         if (typeof window !== 'undefined') {
           window._lastRepTrajectory = [...historyPoints];
         }
@@ -4190,8 +4519,38 @@ btnConnect.addEventListener('click', async () => {
   await connectBLE();
 });
 
+function cleanupBleResources(disconnectGatt = false) {
+  if (dataCharacteristic) {
+    try {
+      dataCharacteristic.removeEventListener('characteristicvaluechanged', handleIncomingBLEData);
+    } catch (_) {}
+    dataCharacteristic = null;
+  }
+  if (pathCharacteristic) {
+    try {
+      pathCharacteristic.removeEventListener('characteristicvaluechanged', handleIncomingPathData);
+    } catch (_) {}
+    pathCharacteristic = null;
+  }
+  cmdCharacteristic = null;
+  pendingMeasuredTrajectory = null;
+
+  if (bleDevice) {
+    try {
+      bleDevice.removeEventListener('gattserverdisconnected', onBLEDisconnected);
+    } catch (_) {}
+    if (disconnectGatt && bleDevice.gatt && bleDevice.gatt.connected) {
+      try {
+        bleDevice.gatt.disconnect();
+      } catch (_) {}
+    }
+    bleDevice = null;
+  }
+}
+
 async function connectBLE() {
   try {
+    cleanupBleResources(true);
     btnConnectText.textContent = 'Scanning…';
     btnConnect.disabled = true;
     if (bleSearchStatusText) bleSearchStatusText.innerHTML = 'Searching for <span class="eros-wordmark">Eros</span>…';
@@ -4220,6 +4579,16 @@ async function connectBLE() {
       cmdCharacteristic = dataCharacteristic;
     }
 
+    // Dedicated Trajectory Path Characteristic for full signed bar path
+    try {
+      pathCharacteristic = await service.getCharacteristic(PATH_CHARACTERISTIC_UUID);
+      await pathCharacteristic.startNotifications();
+      pathCharacteristic.addEventListener('characteristicvaluechanged', handleIncomingPathData);
+      console.log('[Eros] Trajectory Path Characteristic subscribed.');
+    } catch (_) {
+      pathCharacteristic = null;
+    }
+
     // Subscribe to rep notifications
     await dataCharacteristic.startNotifications();
     dataCharacteristic.addEventListener('characteristicvaluechanged', handleIncomingBLEData);
@@ -4238,6 +4607,7 @@ async function connectBLE() {
 
   } catch (err) {
     console.error('[Eros] Bluetooth connection error:', err);
+    cleanupBleResources(true);
     setConnectedUI(false);
     const errMsg = (err && err.message) ? err.message : 'Check Eros connection';
     if (bleSearchStatusText) {
@@ -4252,18 +4622,7 @@ async function connectBLE() {
 }
 
 function disconnectBLE() {
-  if (dataCharacteristic) {
-    try {
-      dataCharacteristic.removeEventListener('characteristicvaluechanged', handleIncomingBLEData);
-    } catch (e) { /* ignore */ }
-    dataCharacteristic = null;
-  }
-  cmdCharacteristic = null;
-
-  if (bleDevice && bleDevice.gatt.connected) {
-    bleDevice.gatt.disconnect();
-  }
-  bleDevice = null;
+  cleanupBleResources(true);
   setConnectedUI(false);
   SoundFX.playBleDisconnected();
   if (bleSearchStatusText) bleSearchStatusText.innerHTML = 'Ready to connect to <span class="eros-wordmark">Eros</span>';
@@ -4271,12 +4630,177 @@ function disconnectBLE() {
 
 function onBLEDisconnected() {
   console.warn('[Eros] BLE disconnected.');
-  dataCharacteristic = null;
-  cmdCharacteristic = null;
+  cleanupBleResources(false);
   setConnectedUI(false);
   SoundFX.playBleDisconnected();
   if (bleSearchStatusText) bleSearchStatusText.innerHTML = '<span class="eros-wordmark">Eros</span> disconnected.';
   showBanner('Eros disconnected.');
+}
+
+function parseFiniteTokenField(rawField) {
+  if (typeof rawField !== 'string') return NaN;
+  const trimmed = rawField.trim();
+  if (trimmed === '') return NaN;
+  const num = Number(trimmed);
+  return Number.isFinite(num) ? num : NaN;
+}
+
+/**
+ * Decodes compact "PATH|E:y,dx;...|C:y,dx,v;..." trajectory notifications
+ */
+function parsePathPayload(text, repDurationSec = 1.2) {
+  if (!text || typeof text !== 'string' || !text.startsWith('PATH|')) return null;
+  const segments = text.split('|');
+  const mirrorSign = getPathMirrorSign();
+  const points = [];
+  let eccRaw = '';
+  let conRaw = '';
+
+  for (let i = 1; i < segments.length; i++) {
+    if (segments[i].startsWith('E:')) eccRaw = segments[i].slice(2);
+    else if (segments[i].startsWith('C:')) conRaw = segments[i].slice(2);
+  }
+
+  const eccTokens = eccRaw ? eccRaw.split(';').filter(Boolean) : [];
+  const conTokens = conRaw ? conRaw.split(';').filter(Boolean) : [];
+  const durationSec = (Number.isFinite(repDurationSec) && repDurationSec > 0) ? repDurationSec : 1.2;
+
+  const parsedEntries = [];
+  eccTokens.forEach(tok => {
+    const fields = tok.split(',');
+    if (fields.length < 2) return;
+    const yPct = parseFiniteTokenField(fields[0]);
+    const dxMm = parseFiniteTokenField(fields[1]);
+    if (!Number.isFinite(yPct) || !Number.isFinite(dxMm)) return;
+    if (yPct < -10 || yPct > 110 || Math.abs(dxMm) > 800) return;
+
+    const y = Math.round(Math.max(0, Math.min(1, yPct / 100)) * 1000) / 1000;
+    const rawDx = Math.round((dxMm / 10) * 10) / 10;
+    const dx = Math.round(rawDx * mirrorSign * 10) / 10;
+    parsedEntries.push({ y, dx, rawDx, v: 0.0, phase: 'ecc' });
+  });
+
+  conTokens.forEach(tok => {
+    const fields = tok.split(',');
+    if (fields.length < 3) return;
+    const yPct = parseFiniteTokenField(fields[0]);
+    const dxMm = parseFiniteTokenField(fields[1]);
+    const vCms = parseFiniteTokenField(fields[2]);
+    if (!Number.isFinite(yPct) || !Number.isFinite(dxMm) || !Number.isFinite(vCms)) return;
+    if (yPct < -10 || yPct > 110 || Math.abs(dxMm) > 800 || vCms < -10 || vCms > 800) return;
+
+    const y = Math.round(Math.max(0, Math.min(1, yPct / 100)) * 1000) / 1000;
+    const rawDx = Math.round((dxMm / 10) * 10) / 10;
+    const dx = Math.round(rawDx * mirrorSign * 10) / 10;
+    const v = Math.max(0, Math.round((vCms / 100) * 100) / 100);
+    parsedEntries.push({ y, dx, rawDx, v, phase: 'con' });
+  });
+
+  if (parsedEntries.length < 2) return null;
+
+  const totalValid = parsedEntries.length;
+  parsedEntries.forEach((pt, idx) => {
+    const t = Math.round(((idx / Math.max(1, totalValid - 1)) * durationSec) * 1000) / 1000;
+    points.push({ t, y: pt.y, dx: pt.dx, rawDx: pt.rawDx, v: pt.v, phase: pt.phase });
+  });
+
+  const maxDeviationCm = Math.round(Math.max(...points.map(pt => Math.abs(pt.dx))) * 10) / 10;
+  const romCm = (activeSet && typeof activeSet.rom === 'number') ? activeSet.rom : 50.0;
+  const pathEfficiencyPct = computeTrajectoryEfficiency(points, romCm);
+
+  return { points, maxDeviationCm, pathEfficiencyPct };
+}
+
+function handleIncomingPathData(event) {
+  try {
+    const rawValue = event.target.value;
+    const text = new TextDecoder('utf-8').decode(rawValue).trim();
+
+    const targetSet = activeSet || lastReplayableSet;
+    const targetReps = targetSet && Array.isArray(targetSet.reps) ? targetSet.reps : [];
+    const lastRep = targetReps.length > 0 ? targetReps[targetReps.length - 1] : null;
+    const isMatchForLastRep = Boolean(
+      lastRep &&
+      (Date.now() - (lastRep.timestamp || 0)) < 2500 &&
+      !lastRep.isMeasuredPath
+    );
+
+    const targetRomCm = (targetSet && typeof targetSet.rom === 'number') ? targetSet.rom : 50.0;
+    const estDurationSec = isMatchForLastRep && lastRep.velocity > 0
+      ? Math.max(0.6, Math.min(3.5, (targetRomCm / 100) / Math.max(0.1, lastRep.velocity)))
+      : 1.2;
+
+    const parsed = parsePathPayload(text, estDurationSec);
+    if (!parsed) return;
+
+    if (isMatchForLastRep) {
+      const resolvedEff = computeTrajectoryEfficiency(parsed.points, targetRomCm);
+      lastRep.trajectoryPoints = parsed.points;
+      lastRep.isMeasuredPath = true;
+      lastRep.maxDeviationCm = parsed.maxDeviationCm;
+      lastRep.deviationCm = parsed.maxDeviationCm;
+      lastRep.pathEfficiencyPct = resolvedEff;
+
+      const conPtMaxVel = Math.max(0, ...parsed.points.map(p => Number(p && p.v) || 0));
+      if (conPtMaxVel > 0) {
+        lastRep.peakVelocity = parseFloat(Math.max(Number(lastRep.velocity) || 0, conPtMaxVel).toFixed(2));
+      }
+
+      currentReplayRepIdx = targetReps.length - 1;
+      recalculateSetMetrics(targetSet);
+      persistStorage();
+
+      if (targetSet === activeSet) {
+        if (livePeakVel) {
+          const setMax = (activeSet.maxVelocity > 0) ? activeSet.maxVelocity : lastRep.peakVelocity;
+          livePeakVel.textContent = Number(setMax).toFixed(2);
+        }
+        updateSetUI(activeSet);
+      }
+
+      const dxVals = parsed.points.map(p => Number(p.dx || 0));
+      console.log(`[Eros] Measured bar path applied: ${parsed.points.length} pts (dx: ${Math.min(...dxVals).toFixed(1)}..${Math.max(...dxVals).toFixed(1)} cm)`);
+
+      // When stroke animation is mid-flight, frame() picks up lastRep.isMeasuredPath on the next rAF
+      // with zero restart flicker or duplicate completion chime.
+      if (!activeStrokeAnimId || isStrokeAnimInPop) {
+        if (isStrokeAnimInPop && activeStrokeAnimId) {
+          cancelAnimationFrame(activeStrokeAnimId);
+          activeStrokeAnimId = null;
+          isStrokeAnimInPop = false;
+        }
+        refreshLiveStageCanvases();
+        if (typeof renderBarPathStage === 'function') {
+          renderBarPathStage(currentReplayRepIdx, 1.0);
+        }
+      }
+
+      if (repReplayModalState.isOpen && repReplayModalState.setRef === targetSet && repReplayModalState.repIdx === currentReplayRepIdx) {
+        const peakEl = repModalPeakVel || document.getElementById('rep-modal-peak-vel');
+        if (peakEl) peakEl.textContent = `${resolveRepPeakVelocity(lastRep).toFixed(2)} m/s`;
+        const modalCanvas = repModalCanvas || document.getElementById('rep-modal-canvas');
+        if (modalCanvas && !isReplaying && typeof renderBarPathStage === 'function') {
+          renderBarPathStage(repReplayModalState.repIdx, 1.0, modalCanvas, targetSet);
+        }
+      }
+
+      if (typeof window !== 'undefined' && window.ErosSyncBus && typeof window.ErosSyncBus.emit === 'function') {
+        window.ErosSyncBus.emit('rep:path_updated', {
+          setId: targetSet.setId,
+          repNumber: lastRep.repNumber,
+          deviationCm: lastRep.deviationCm,
+          maxDeviationCm: lastRep.maxDeviationCm,
+          pathEfficiencyPct: lastRep.pathEfficiencyPct,
+          isMeasuredPath: true,
+          trajectoryPoints: lastRep.trajectoryPoints
+        });
+      }
+    } else {
+      pendingMeasuredTrajectory = { parsed, receivedAt: Date.now() };
+    }
+  } catch (err) {
+    console.warn('[Eros] Failed to parse trajectory path frame:', err);
+  }
 }
 
 /**
@@ -4303,7 +4827,7 @@ function handleIncomingBLEData(event) {
     const velocity = parseFloat(velMatch[1]);
     const rpe      = parseFloat(rpeMatch[1]);
 
-    if (isNaN(velocity) || isNaN(rpe)) return;
+    if (!Number.isFinite(velocity) || !Number.isFinite(rpe) || velocity < 0 || rpe < 0 || rpe > 10.5) return;
 
     let deviationCm = null;
     for (let i = 3; i < parts.length; i++) {
@@ -4858,13 +5382,17 @@ function updateLiveDisplay({ lift, velocity, rpe }, fromRepStream = false) {
 
   // Trigger real-time animated repetition stroke on the stage
   if (typeof animateRepetitionStroke === 'function') {
-    const dev = (typeof arguments[0] === 'object' && typeof arguments[0].deviationCm === 'number') ? arguments[0].deviationCm : 1.8;
+    const repArg = (typeof arguments[0] === 'object' && arguments[0] !== null) ? arguments[0] : {};
+    const dev = (typeof repArg.deviationCm === 'number') ? repArg.deviationCm : 1.8;
     animateRepetitionStroke({
       lift: lift || currentLift,
       velocity: velocity,
       rpe: rpe,
       deviationCm: dev,
-      variant: activeAnimationVariant
+      variant: activeAnimationVariant,
+      repRef: repArg,
+      trajectoryPoints: Array.isArray(repArg.trajectoryPoints) ? repArg.trajectoryPoints : null,
+      isMeasuredPath: Boolean(repArg.isMeasuredPath)
     });
   }
 }
@@ -6206,6 +6734,96 @@ function initAthleteSettings() {
   const btnConnectText = document.getElementById('btn-athlete-connect-text');
   const statusBadge = document.getElementById('athlete-coach-status-badge');
   const statusText = document.getElementById('athlete-coach-status-text');
+  const mirrorCheckbox = document.getElementById('athlete-settings-mirror-path');
+  const mirrorLabel = document.getElementById('athlete-settings-mirror-label');
+
+  if (mirrorCheckbox && !mirrorCheckbox._mirrorBound) {
+    const mirrorStorageKey = (typeof PATH_MIRROR_STORAGE_KEY === 'string') ? PATH_MIRROR_STORAGE_KEY : 'eros_path_mirror';
+    const readMirrorSign = () => {
+      if (typeof getPathMirrorSign === 'function') return getPathMirrorSign();
+      try {
+        if (typeof localStorage !== 'undefined' && localStorage.getItem(mirrorStorageKey) === '-1') return -1;
+      } catch (_) {}
+      return 1;
+    };
+    const syncMirrorUI = () => {
+      const mirrored = readMirrorSign() < 0;
+      mirrorCheckbox.checked = mirrored;
+      if (mirrorLabel) {
+        mirrorLabel.textContent = mirrored ? 'Left Sleeve (Mirrored)' : 'Right Sleeve (Standard)';
+      }
+    };
+    syncMirrorUI();
+    mirrorCheckbox.addEventListener('change', () => {
+      const sign = mirrorCheckbox.checked ? -1 : 1;
+      try {
+        if (typeof localStorage !== 'undefined') {
+          localStorage.setItem(mirrorStorageKey, String(sign));
+        }
+      } catch (_) {}
+      syncMirrorUI();
+      const applyMirror = (pts) => {
+        if (typeof applyMirrorToTrajectoryPoints === 'function') {
+          applyMirrorToTrajectoryPoints(pts, sign);
+        } else if (Array.isArray(pts)) {
+          pts.forEach(pt => {
+            if (pt && typeof pt.rawDx === 'number' && Number.isFinite(pt.rawDx)) {
+              pt.dx = Math.round(pt.rawDx * sign * 10) / 10;
+            }
+          });
+        }
+      };
+      if (typeof pendingMeasuredTrajectory !== 'undefined' && pendingMeasuredTrajectory && pendingMeasuredTrajectory.parsed && Array.isArray(pendingMeasuredTrajectory.parsed.points)) {
+        applyMirror(pendingMeasuredTrajectory.parsed.points);
+      }
+      if (typeof window !== 'undefined') {
+        window._lastRepTrajectory = null;
+      }
+
+      const activeSets = new Set([
+        typeof activeSet !== 'undefined' ? activeSet : null,
+        typeof lastReplayableSet !== 'undefined' ? lastReplayableSet : null,
+        ...((typeof activeWorkout !== 'undefined' && activeWorkout && Array.isArray(activeWorkout.sets)) ? activeWorkout.sets : [])
+      ].filter(Boolean));
+      const allSets = [
+        ...activeSets,
+        ...((typeof workouts !== 'undefined' && Array.isArray(workouts)) ? workouts.flatMap(w => (w && Array.isArray(w.sets)) ? w.sets : []) : [])
+      ];
+      const seenReps = new Set();
+      allSets.forEach(s => {
+        const shouldBroadcast = activeSets.has(s);
+        (s.reps || []).forEach(r => {
+          if (seenReps.has(r) || !r.isMeasuredPath || !Array.isArray(r.trajectoryPoints)) return;
+          seenReps.add(r);
+          applyMirror(r.trajectoryPoints);
+          if (shouldBroadcast && typeof window !== 'undefined' && window.ErosSyncBus && typeof window.ErosSyncBus.emit === 'function') {
+            window.ErosSyncBus.emit('rep:path_updated', {
+              setId: s.setId,
+              repNumber: r.repNumber,
+              deviationCm: r.deviationCm,
+              maxDeviationCm: r.maxDeviationCm,
+              pathEfficiencyPct: r.pathEfficiencyPct,
+              isMeasuredPath: true,
+              trajectoryPoints: r.trajectoryPoints
+            });
+          }
+        });
+      });
+      if (typeof persistStorage === 'function') persistStorage();
+      if (typeof refreshLiveStageCanvases === 'function') refreshLiveStageCanvases();
+      if (typeof renderBarPathStage === 'function') {
+        const idx = typeof currentReplayRepIdx === 'number' ? currentReplayRepIdx : 0;
+        renderBarPathStage(idx, 1.0);
+        if (typeof repReplayModalState !== 'undefined' && repReplayModalState.isOpen && repReplayModalState.setRef) {
+          const modalCanvas = (typeof repModalCanvas !== 'undefined' && repModalCanvas) || document.getElementById('rep-modal-canvas');
+          if (modalCanvas) {
+            renderBarPathStage(repReplayModalState.repIdx, 1.0, modalCanvas, repReplayModalState.setRef);
+          }
+        }
+      }
+    });
+    mirrorCheckbox._mirrorBound = true;
+  }
 
   if (!btnSettings || !modal) return;
 
